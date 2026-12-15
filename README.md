@@ -82,3 +82,7 @@ The default Photos workspace now shows the original Photo 1 and Photo 2 alongsid
 ## Phase 5.3 — Character studio only
 
 The general photo editing workspace and navigation tabs have been removed from the active application. The root page opens directly to the three-panel Source / Target / Result fictional character studio. Legacy photo.html links redirect to the root. Historical photo editor source is retained for recovery, but is not loaded by the current interface. SVG import validation, mask and placement controls, preview and labeled export remain unchanged. Ordinary raster photo identity transfer is not supported.
+
+## Phase 5.3.1 — Source readability
+
+Active HTML, JavaScript, CSS and regression tests have been reformatted with indentation and explanatory comments. Character studio behavior and SVG validation are unchanged. The interaction suite now targets the active main script. Historical editor versions remain intact.
