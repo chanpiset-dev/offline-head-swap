@@ -78,9 +78,9 @@
       img.src = url;
     });
   }
-  // Skin-tone heuristic fallback if browser FaceDetector API is unavailable (e.g. Firefox/Safari)
+  // Connected-component skin cluster detector: isolates the topmost face cluster and ignores bare chest/arms
   function detectSkinRegion(img) {
-    const maxS = 240;
+    const maxS = 220;
     const scale = Math.min(1, maxS / Math.max(img.naturalWidth, img.naturalHeight));
     const w = Math.max(16, Math.round(img.naturalWidth * scale));
     const h = Math.max(16, Math.round(img.naturalHeight * scale));
@@ -89,54 +89,88 @@
     const ctx = c.getContext('2d');
     ctx.drawImage(img, 0, 0, w, h);
     const data = ctx.getImageData(0, 0, w, h).data;
-    // Focus primarily on upper 75% of portrait where head/face sits
-    const yLimit = Math.floor(h * 0.78);
-    let sumX = 0, sumY = 0, weightSum = 0;
-    const skinPts = [];
-    for(let y = 0; y < yLimit; y++) {
+
+    const mask = new Uint8Array(w * h);
+    for(let y = 0; y < h; y++) {
       for(let x = 0; x < w; x++) {
         const i = (y * w + x) * 4;
         const r = data[i], g = data[i+1], b = data[i+2];
-        // YCbCr + RGB skin detection rule
         const cb = 128 - 0.168736*r - 0.331264*g + 0.5*b;
         const cr = 128 + 0.5*r - 0.418688*g - 0.081312*b;
-        const isSkin = r > 60 && g > 35 && b > 20 && r > g && r > b && Math.abs(r - g) > 10 && cr >= 133 && cr <= 178 && cb >= 75 && cb <= 128;
-        if(isSkin) {
-          // Slight bias toward upper-center
-          const centerBias = 1.2 - 0.4 * Math.abs(x / w - 0.5);
-          sumX += x * centerBias;
-          sumY += y * centerBias;
-          weightSum += centerBias;
-          skinPts.push([x, y]);
+        if(r > 65 && g > 40 && b > 22 && r > g && r > b && Math.abs(r - g) > 10 && cr >= 133 && cr <= 178 && cb >= 75 && cb <= 128) {
+          mask[y * w + x] = 1;
         }
       }
     }
-    if(weightSum < 20) {
-      return {
-        x: img.naturalWidth * 0.3,
-        y: img.naturalHeight * 0.15,
-        width: img.naturalWidth * 0.4,
-        height: img.naturalHeight * 0.4
-      };
+
+    // Scan row-by-row from top to find the first substantial skin band (the face, above the neck/chest)
+    const rowCounts = new Int32Array(h);
+    const rowMeanX = new Float32Array(h);
+    for(let y = 0; y < h; y++) {
+      let cnt = 0, sx = 0;
+      for(let x = Math.floor(w * 0.1); x < Math.ceil(w * 0.9); x++) {
+        if(mask[y * w + x]) { cnt++; sx += x; }
+      }
+      rowCounts[y] = cnt;
+      rowMeanX[y] = cnt ? sx / cnt : w / 2;
     }
-    const cx = sumX / weightSum;
-    const cy = sumY / weightSum;
-    // Compute standard deviation around centroid to estimate face size tightly (excluding arms/torso)
-    let varX = 0, varY = 0, count = 0;
-    for(const [px, py] of skinPts) {
-      if(Math.abs(px - cx) < w * 0.35 && Math.abs(py - cy) < h * 0.35) {
-        varX += (px - cx) ** 2;
-        varY += (py - cy) ** 2;
-        count++;
+
+    const minRowWidth = Math.max(4, Math.round(w * 0.07));
+    let faceTop = -1, faceBottom = -1, peakWidth = 0;
+    for(let y = 0; y < Math.floor(h * 0.8); y++) {
+      if(rowCounts[y] >= minRowWidth) {
+        if(faceTop === -1) faceTop = y;
+        if(rowCounts[y] > peakWidth) peakWidth = rowCounts[y];
+        faceBottom = y;
+        // Detect neck narrowing below the chin (width drops below 55% of peak face width after at least 8% height)
+        if(faceBottom - faceTop > h * 0.07 && rowCounts[y] < peakWidth * 0.55) {
+          break;
+        }
+        // Cap maximum face height at 36% of image height so bare torso is never included
+        if(faceBottom - faceTop > h * 0.36) {
+          break;
+        }
+      } else if(faceTop !== -1 && (faceBottom - faceTop) > h * 0.06) {
+        break;
+      } else {
+        faceTop = -1;
+        peakWidth = 0;
       }
     }
-    const stdX = count > 5 ? Math.sqrt(varX / count) : w * 0.15;
-    const stdY = count > 5 ? Math.sqrt(varY / count) : h * 0.15;
-    const fw = Math.max(w * 0.14, Math.min(w * 0.7, stdX * 3.1));
-    const fh = Math.max(h * 0.14, Math.min(h * 0.7, stdY * 3.3));
+
+    if(faceTop === -1 || faceBottom <= faceTop) {
+      return {
+        x: img.naturalWidth * 0.32,
+        y: img.naturalHeight * 0.18,
+        width: img.naturalWidth * 0.36,
+        height: img.naturalHeight * 0.32
+      };
+    }
+
+    // Measure horizontal center and width strictly within [faceTop, faceBottom]
+    let sumX = 0, count = 0;
+    const xs = [];
+    for(let y = faceTop; y <= faceBottom; y++) {
+      for(let x = Math.floor(w * 0.1); x < Math.ceil(w * 0.9); x++) {
+        if(mask[y * w + x]) {
+          sumX += x;
+          count++;
+          xs.push(x);
+        }
+      }
+    }
+    xs.sort((a,b) => a - b);
+    const p10 = xs[Math.floor(xs.length * 0.08)] ?? w * 0.3;
+    const p90 = xs[Math.floor(xs.length * 0.92)] ?? w * 0.7;
+    const cx = count ? sumX / count : (p10 + p90) / 2;
+    const fh = Math.max(h * 0.10, faceBottom - faceTop);
+    // Enforce realistic human face aspect ratio (width ~ 0.75 to 0.95 of height)
+    const rawW = Math.max(p90 - p10, fh * 0.72);
+    const fw = Math.min(rawW, fh * 0.98);
+
     return {
       x: Math.max(0, (cx - fw / 2) / scale),
-      y: Math.max(0, (cy - fh * 0.52) / scale),
+      y: Math.max(0, faceTop / scale),
       width: fw / scale,
       height: fh / scale
     };
