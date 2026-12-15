@@ -1,4 +1,4 @@
-# HEAD / LAB 4.3
+# HEAD / LAB 4.3.1
 
 An offline, AI-free fictional character illustration editor and separate two-slot photo editor. No external libraries, external runtime requests, model weights or API keys.
 
@@ -50,3 +50,7 @@ Local Chromium QA (inline harness using local source; offline context): JPEG/JPG
 ## Phase 4.3: compact photo workspace
 
 Two independent photo slots, each with its own image, crop, rotation, mirror, color settings and original comparison. Select a photo to edit it. The compact bottom toolbar uses Adjust/Crop groups, circular controls and one native range input; no photo compositing or identity transfer. Export saves the selected photo only. Existing SVG illustration features remain unchanged. The 20 MiB limit and 2048-pixel working resolution apply per photo. Browser regression testing and physical iOS verification are pending for this release.
+
+## Phase 4.3.1
+
+Versioned photo CSS and JavaScript URLs prevent reuse of stale v4.2 assets with v4.3 markup. Startup status remains visible if initialization does not complete or the matching stylesheet is missing. No editing operations changed. Live Safari verification pending.
