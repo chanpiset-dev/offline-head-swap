@@ -48,7 +48,7 @@ window.VectorImport = (() => {
     };
   }
 
-  // Convert PNG, JPEG, or WebP files into SVG image layers scaled to 320x360.
+  // Convert PNG, JPEG, or WebP files into SVG image layers keeping original dimensions.
   function readImage(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -56,11 +56,15 @@ window.VectorImport = (() => {
         const dataUrl = reader.result;
         const img = new Image();
         img.onload = () => {
-          const tag = `<image href="${dataUrl}" width="320" height="360" preserveAspectRatio="xMidYMid slice"/>`;
+          const w = img.naturalWidth || 320;
+          const h = img.naturalHeight || 360;
+          const tag = `<image href="${dataUrl}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>`;
           resolve({
             head: `<g id="head">${tag}</g>`,
             body: `<g id="body">${tag}</g>`,
-            isRaster: true
+            isRaster: true,
+            w,
+            h
           });
         };
         img.onerror = () => reject(Error('Unable to decode image file.'));
