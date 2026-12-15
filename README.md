@@ -1,4 +1,4 @@
-# HEAD / LAB 4.4
+# HEAD / LAB 5.0
 
 An offline, AI-free fictional character illustration editor and separate two-slot photo editor. No external libraries, external runtime requests, model weights or API keys.
 
@@ -58,3 +58,7 @@ Versioned photo CSS and JavaScript URLs prevent reuse of stale v4.2 assets with 
 ## Phase 4.4
 
 Photo mode: per-slot horizontal/vertical mirror and 90° rotation buttons, Transform tab with fine rotation ±45°, draggable centered ruler (drag left to increase; keyboard arrows supported), independent undo/redo (60 edits; reset is undoable, imports start fresh history). Rotation expands the output bounds to preserve corners and may introduce transparency. Photo slots remain independent, no real-person identity transfers. The illustration studio adds drag-to-position on the composite, adjustable SVG mask feathering and undo/redo. Versioned entry points prevent reuse of old UI assets. Browser/device verification is not implied by the source commit.
+
+## Phase 5.0 — Illustrated Face & Head Compositing
+
+Face Swap retains the target vector head beneath a masked source region. Full Head Swap replaces the target head and uses a larger selection preset. Switching modes resets mask and placement (undoable); the geometric selection does not semantically identify hair or facial anatomy. Mask handles and result drag remain available; the Mask / Transform / Blend dock has a single keyboard- and pointer-operated ruler. Existing restricted SVG imports, independent mirrors, feathering, preview modes and labeled PNG export remain. PHOTO / LAB is unchanged. Versioned main assets prevent mixed-release caching. Automated mock interaction tests are not a substitute for actual browser rendering and physical touch testing.
