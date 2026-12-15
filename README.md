@@ -1,6 +1,6 @@
-# HEAD / LAB 4.2
+# HEAD / LAB 4.3
 
-An offline, AI-free fictional character illustration editor and separate single-photo editor. No external libraries, external runtime requests, model weights or API keys.
+An offline, AI-free fictional character illustration editor and separate two-slot photo editor. No external libraries, external runtime requests, model weights or API keys.
 
 ## Run
 
@@ -30,7 +30,7 @@ Download assets/character-template.svg. Use a 320 × 360 viewBox and two top-lev
 - src/main.js — state, preview and export
 - tests/mask.test.cjs — geometry checks, run with node --test
 
-The illustration studio remains SVG-only; the photo editor processes a single photo without identity swapping.
+The illustration studio remains SVG-only; the photo editor processes each photo independently without identity swapping.
 
 ## Phase 4.1 QA
 
@@ -46,3 +46,7 @@ The illustration studio remains SVG-only; the photo editor processes a single ph
 Open Photo editor in the illustration studio header, or open photo.html. Import JPEG/JPG, PNG or WebP up to 20 MiB. HEIC/HEIF is conditional on the browser decoder and recognized file signatures. The working image is limited to 2048 pixels per side after decoding; the preview is limited to 900. Initial native decoding can still use additional memory. Crop width and height, position and zoom control the selected rectangle; rotation is in 90-degree increments. Mirror, brightness, contrast and saturation are available. Save PNG exports the edited working image even if the original comparison is displayed. The original file is unchanged. No photo layers or transfers between the two modes. Animated files are handled as a still image.
 
 Local Chromium QA (inline harness using local source; offline context): JPEG/JPG/PNG/WebP imports, oversized/corrupt/unsupported file rejection, downsampling, mirror, rotation, crop, zoom, brightness, contrast, saturation, original comparison and PNG export passed in desktop and mobile-sized emulation. No external HTTP requests or page errors. Layout widths 320/390/768/1440 passed overflow checks. Existing geometry tests 3/3 and illustration browser smoke test passed again. Actual HEIC decoding, physical iOS devices, other browser engines and the deployed page remain separate verification tasks.
+
+## Phase 4.3: compact photo workspace
+
+Two independent photo slots, each with its own image, crop, rotation, mirror, color settings and original comparison. Select a photo to edit it. The compact bottom toolbar uses Adjust/Crop groups, circular controls and one native range input; no photo compositing or identity transfer. Export saves the selected photo only. Existing SVG illustration features remain unchanged. The 20 MiB limit and 2048-pixel working resolution apply per photo. Browser regression testing and physical iOS verification are pending for this release.
