@@ -74,3 +74,7 @@ PHOTO / LAB no longer rejects files based on a fixed byte-size limit. JPEG/JPG, 
 ## Phase 5.1 — Unified image studio
 
 The root index.html now opens the Photos workspace by default, with native JPG/JPEG, PNG, WebP and browser-supported HEIC/HEIF selection, two independent photo slots, crop, zoom, mirror, rotation, color controls, undo/redo and PNG export. There is no fixed file-byte cap; the existing 2048 px editing resolution and native decoder limits remain. The Illustrated characters tab retains the existing SVG-only compositing editor. Both workspaces remain in the same page, preserving their session state when switching tabs. Old photo.html links remain usable. Ordinary photographs are edited independently, not composited or transferred between slots. No external runtime requests are added.
+
+## Phase 5.2 — Three-panel photo workspace
+
+The default Photos workspace now shows the original Photo 1 and Photo 2 alongside a dedicated Result panel displaying only the selected photo, with Original/Edited comparison. Existing independent adjustment settings and PNG export are preserved. Both uploads support JPG, PNG and WebP, plus supported HEIC/HEIF; no fixed file-byte cap. Illustrated character compositing is unchanged. This layout borrows the three-panel workflow from the supplied reference, not its photographic identity-transfer algorithm.
