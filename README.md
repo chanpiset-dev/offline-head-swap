@@ -66,3 +66,7 @@ Face Swap retains the target vector head beneath a masked source region. Full He
 ## Phase 5.0.1
 
 HEAD / LAB no longer checks total SVG file bytes or text length against a fixed cap. Unsupported file formats have a separate error. Simple vector shapes, 400-element / depth-16 complexity limits, attribute length limits, namespace and attribute restrictions, and the 320 × 360 viewBox remain mandatory. Actual memory and parser limits depend on the browser. PHOTO / LAB and its 20 MiB per-photo limit are unchanged. No raster compositing added.
+
+## Phase 5.0.2 — Photo editor 4.4.1
+
+PHOTO / LAB no longer rejects files based on a fixed byte-size limit. JPEG/JPG, PNG, WebP and browser-supported HEIC/HEIF retain extension and signature validation. Images are still resized to at most 2048 pixels per side for editing after native decoding; very large files may exceed browser memory. Both photo slots remain independent and local. The illustration studio remains restricted to fictional vector artwork. The new script filename and photo link version prevent reuse of the old capped importer.
