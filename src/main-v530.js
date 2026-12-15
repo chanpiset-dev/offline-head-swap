@@ -309,9 +309,10 @@
     const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+A.flip(head(s),state.sourceMirror)+'</g>';
     const m=state.mask, edge=state.feather;
     const baseFill=edge?'url(#edgeFade)':'white';
-    const edgeGrad=edge?'<radialGradient id="edgeFade"><stop offset="'+(100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="white" stop-opacity="0"/></radialGradient>':'';
+    const edgeGrad=edge?'<radialGradient id="edgeFade"><stop offset="'+(100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="black"/></radialGradient>':'';
     const defs='<defs>'+filterDef+edgeGrad+
-      '<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080" mask-type="alpha">'+
+      '<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080">'+
+      '<rect x="-340" y="-360" width="1000" height="1080" fill="black"/>'+
       '<g fill="'+baseFill+'">'+M.ellipse(m)+'</g>'+strokePaths(false)+
       '</mask></defs>';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
@@ -361,7 +362,6 @@
   }
   function resultToSourcePoint(e) {
     const p=svgPoint(resultView,e);
-    // Invert the placement transform: translate(160+x, 143+y) rotate(rot) scale(scale) translate(-160, -143)
     const dx=p.x-(160+state.x), dy=p.y-(143+state.y);
     const rad=-state.rotation*Math.PI/180;
     const cos=Math.cos(rad), sin=Math.sin(rad);
