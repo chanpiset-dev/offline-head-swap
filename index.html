@@ -22,12 +22,12 @@
         <div>
           <small>GEOMETRY STUDIO / 05.3</small>
           <h1>HEAD / LAB</h1>
-          <p>Fictional character compositing · Local processing</p>
+          <p>Character &amp; photo compositing · Local processing</p>
         </div>
       </header>
       <div id="illustrationsWorkspace">
         <div class="illustration-heading">
-          <h2>Illustrated character studio</h2>
+          <h2>Character &amp; photo studio</h2>
           <div class="actions">
             <button id="illUndo" disabled>Undo</button>
             <button id="illRedo" disabled>Redo</button>
@@ -41,7 +41,7 @@
           </div>
           <p id="swapDescription" role="status">
           </p>
-          <p>Choose fictional characters or import SVG artwork. Drag the source mask or its handles; drag the transferred artwork in Result to position it.</p>
+          <p>Choose characters or import SVG, PNG, JPEG, or WebP files. Drag the source mask or its handles; drag the transferred selection in Result to position it.</p>
         </div>
         <!-- Three-panel workspace -->
         <div class="grid">
@@ -51,7 +51,7 @@
               <label for="source">Source character</label>
               <select id="source">
               </select>
-              <label class="upload">Import source artwork (.svg)<input id="sourceFile" type="file" accept=".svg,image/svg+xml">
+              <label class="upload">Import source (.svg, .png, .jpg)<input id="sourceFile" type="file" accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp">
               </label>
               <p id="sourceImportStatus" role="status">
               </p>
@@ -73,7 +73,7 @@
               <label for="target">Target character</label>
               <select id="target">
               </select>
-              <label class="upload">Import target artwork (.svg)<input id="targetFile" type="file" accept=".svg,image/svg+xml">
+              <label class="upload">Import target (.svg, .png, .jpg)<input id="targetFile" type="file" accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp">
               </label>
               <p id="targetImportStatus" role="status">
               </p>
@@ -130,7 +130,7 @@
           <label>
             <input type="checkbox" id="cleanup" checked> Edge cleanup (transparent vector silhouette)</label>
           <p>
-            <a href="assets/character-template.svg" download>Download editable character SVG template</a>. Each file needs separate head and body groups. Mask handles also work with touch. Face mode retains the target head outside the selected area; full-head mode replaces the target head. SVG shapes only. Exports are labeled character composites. No external runtime requests.</p>
+            <a href="assets/character-template.svg" download>Download editable character SVG template</a>. Mask handles also work with touch. Use Blend &rarr; Edge feather to soften cutout edges on photos. No external runtime requests.</p>
         </section>
       </div>
     </main>
