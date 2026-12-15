@@ -1,4 +1,4 @@
-# HEAD / LAB 4.3.1
+# HEAD / LAB 4.4
 
 An offline, AI-free fictional character illustration editor and separate two-slot photo editor. No external libraries, external runtime requests, model weights or API keys.
 
@@ -54,3 +54,7 @@ Two independent photo slots, each with its own image, crop, rotation, mirror, co
 ## Phase 4.3.1
 
 Versioned photo CSS and JavaScript URLs prevent reuse of stale v4.2 assets with v4.3 markup. Startup status remains visible if initialization does not complete or the matching stylesheet is missing. No editing operations changed. Live Safari verification pending.
+
+## Phase 4.4
+
+Photo mode: per-slot horizontal/vertical mirror and 90° rotation buttons, Transform tab with fine rotation ±45°, draggable centered ruler (drag left to increase; keyboard arrows supported), independent undo/redo (60 edits; reset is undoable, imports start fresh history). Rotation expands the output bounds to preserve corners and may introduce transparency. Photo slots remain independent, no real-person identity transfers. The illustration studio adds drag-to-position on the composite, adjustable SVG mask feathering and undo/redo. Versioned entry points prevent reuse of old UI assets. Browser/device verification is not implied by the source commit.
