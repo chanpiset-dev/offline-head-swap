@@ -216,7 +216,7 @@
       const tab=$(c+'Tab');
       if(tab)tab.setAttribute('aria-pressed',String(c===category));
     }
-    updateRuler();
+    render();
   }
   function setValue(k,value) {
     const [, ,min,max,step]=sliderDefs.find(d=>d[0]===k);
@@ -332,12 +332,14 @@
     const s=library[state.source];
     $('source').value=state.source;
     $('target').value=state.target;
-    const sourceOverlay=state.overlay?(strokePaths(true)+M.overlay(state.mask)):'';
+    const showHandles = state.overlay && category !== 'eraser';
+    const sourceOverlay = state.overlay ? (strokePaths(true) + (showHandles ? M.overlay(state.mask) : '')) : '';
     $('sourceView').innerHTML=backdrop(s)+A.flip(body(s)+head(s),state.sourceMirror)+sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
     $('targetView').innerHTML=targetOriginal();
     $('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?'<rect width="320" height="360" fill="#101010"/><g fill="#fff">'+
     M.ellipse(state.mask)+'</g>'+strokePaths(false):composite();
+    $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
     $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
     $('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
     $('swapDescription').textContent=state.swapKind==='face'?'Face Swap: transfer the selected facial region while retaining the target head and hair outside the selection.':'Full Head Swap: replace the target head with the selected source head, including hair.';
@@ -348,7 +350,7 @@
     updateRuler();
   }
 
-  // Pointer interaction (Mask handles + Freehand Eraser brush).
+  // Pointer interaction (Mask handles + Freehand Eraser brush on BOTH Source and Result).
   const sourceView=$('sourceView'), resultView=$('resultView');
   let brushing=null;
   function svgPoint(svgEl,e) {
@@ -357,37 +359,52 @@
     p.y=e.clientY;
     return p.matrixTransform(svgEl.getScreenCTM().inverse());
   }
+  function resultToSourcePoint(e) {
+    const p=svgPoint(resultView,e);
+    // Invert the placement transform: translate(160+x, 143+y) rotate(rot) scale(scale) translate(-160, -143)
+    const dx=p.x-(160+state.x), dy=p.y-(143+state.y);
+    const rad=-state.rotation*Math.PI/180;
+    const cos=Math.cos(rad), sin=Math.sin(rad);
+    const rx=(dx*cos-dy*sin)/state.scale;
+    const ry=(dx*sin+dy*cos)/state.scale;
+    return {x:rx+160, y:ry+143};
+  }
+  function startBrush(targetSvg, pointFn, scaleFactor, e) {
+    beginGesture();
+    const p=pointFn(e);
+    const stroke={mode:state.brushMode,size:state.brushSize/scaleFactor,pts:[[p.x,p.y],[p.x+0.1,p.y]]};
+    state.strokes=[...(state.strokes||[]),stroke];
+    brushing={id:e.pointerId,svg:targetSvg,pointFn,stroke};
+    targetSvg.setPointerCapture(e.pointerId);
+    e.stopImmediatePropagation();
+    e.preventDefault();
+    render();
+  }
   sourceView.addEventListener('pointerdown',e=> {
-    if(e.target.getAttribute('data-handle')) {
-      beginGesture();
+    if(category==='eraser'&&e.button===0) {
+      startBrush(sourceView, ev=>svgPoint(sourceView,ev), 1, e);
       return;
     }
-    if(category==='eraser'&&e.button===0) {
-      beginGesture();
-      const p=svgPoint(sourceView,e);
-      const stroke={mode:state.brushMode,size:state.brushSize,pts:[[p.x,p.y],[p.x+0.1,p.y]]};
-      state.strokes=[...(state.strokes||[]),stroke];
-      brushing={id:e.pointerId,stroke};
-      sourceView.setPointerCapture(e.pointerId);
-      e.stopImmediatePropagation();
-      e.preventDefault();
-      render();
-    }
+    if(e.target.getAttribute('data-handle'))beginGesture();
   },true);
   sourceView.addEventListener('pointermove',e=> {
-    if(!brushing||brushing.id!==e.pointerId)return;
-    const p=svgPoint(sourceView,e);
+    if(!brushing||brushing.id!==e.pointerId||brushing.svg!==sourceView)return;
+    const p=brushing.pointFn(e);
     brushing.stroke.pts.push([p.x,p.y]);
     e.stopImmediatePropagation();
     render();
   },true);
   M.bind(sourceView,()=>state.mask,m=> {
-    if(brushing)return;
+    if(brushing||category==='eraser')return;
     state.mask=m;
     render();
   });
   let placement=null;
   resultView.addEventListener('pointerdown',e=> {
+    if(category==='eraser'&&state.mode==='composite'&&e.button===0) {
+      startBrush(resultView, resultToSourcePoint, state.scale, e);
+      return;
+    }
     if(state.mode!=='composite'||!e.target.closest('[data-placement]')||e.button!==0)return;
     beginGesture();
     const p=svgPoint(resultView,e);
@@ -396,17 +413,25 @@
     };
     resultView.setPointerCapture(e.pointerId);
     e.preventDefault();
-  });
+  },true);
   resultView.addEventListener('pointermove',e=> {
+    if(brushing&&brushing.id===e.pointerId&&brushing.svg===resultView) {
+      const p=brushing.pointFn(e);
+      brushing.stroke.pts.push([p.x,p.y]);
+      e.stopImmediatePropagation();
+      render();
+      return;
+    }
     if(!placement||placement.id!==e.pointerId)return;
     const p=svgPoint(resultView,e);
     state.x=Math.max(-320,Math.min(320,Math.round(placement.ox+p.x-placement.x)));
     state.y=Math.max(-360,Math.min(360,Math.round(placement.oy+p.y-placement.y)));
     render();
-  });
+  },true);
   for(const event of ['pointerup','pointercancel','lostpointercapture']) {
     resultView.addEventListener(event,e=> {
       if(placement&&placement.id===e.pointerId)placement=null;
+      if(brushing&&brushing.id===e.pointerId)brushing=null;
       endGesture();
     });
     sourceView.addEventListener(event,e=> {
