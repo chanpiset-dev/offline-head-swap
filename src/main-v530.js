@@ -62,8 +62,12 @@
     if(!file)return;
     const version=++importVersion[id], status=$(id+'ImportStatus');
     try {
-      if(!/\.svg$/i.test(file.name))throw Error('This character studio accepts fictional vector artwork (.svg) only. Use the downloadable template.');
-      const art=V.read(await file.text());
+      const isSvg = /\.svg$/i.test(file.name) || file.type === 'image/svg+xml';
+      const isRaster = /\.(png|jpe?g|webp)$/i.test(file.name) || /^image\/(png|jpeg|webp)$/.test(file.type);
+      if(!isSvg && !isRaster) {
+        throw Error('Please choose a .svg, .png, .jpg, or .webp file.');
+      }
+      const art = isSvg ? V.read(await file.text()) : await V.readImage(file);
       if(version!==importVersion[id])return;
       const idx=library.push({
         ...art,name:file.name,custom:true
@@ -75,7 +79,7 @@
       status.textContent='Imported: '+file.name;
       render();
     }catch(err) {
-      if(version===importVersion[id])status.textContent=err.message||'Unable to read this SVG on this device.';
+      if(version===importVersion[id])status.textContent=err.message||'Unable to read this file on this device.';
     }
   };
 
@@ -206,7 +210,8 @@
     const defs='<defs><clipPath id="resultClip">'+M.ellipse(m)+'</clipPath>'+(edge?'<radialGradient id="edgeFade"><stop offset="'+
     (100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="white" stop-opacity="0"/></radialGradient><mask id="edgeMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080" mask-type="alpha"><g fill="url(#edgeFade)">'+
     M.ellipse(m)+'</g></mask>':'')+'</defs>';
-    return backdrop(t)+A.flip(body(t)+(state.swapKind==='face'?head(t):''),state.targetMirror)+defs+'<g transform="'+
+    const keepTargetHead = state.swapKind === 'face' || t.isRaster;
+    return backdrop(t)+A.flip(body(t)+(keepTargetHead?head(t):''),state.targetMirror)+defs+'<g transform="'+
     transform+'" data-placement="true"><g '+(edge?'mask="url(#edgeMask)"':'clip-path="url(#resultClip)"')+'>'+sourceLayer+
     '</g></g>';
   }
