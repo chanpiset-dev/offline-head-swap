@@ -115,35 +115,42 @@
       rowMeanX[y] = cnt ? sx / cnt : w / 2;
     }
 
-    const minRowWidth = Math.max(4, Math.round(w * 0.07));
-    let faceTop = -1, faceBottom = -1, peakWidth = 0;
-    for(let y = 0; y < Math.floor(h * 0.8); y++) {
+    const minRowWidth = Math.max(5, Math.round(w * 0.09));
+    let faceTop = -1, faceBottom = -1, peakWidth = 0, narrowStreak = 0;
+    for(let y = 0; y < Math.floor(h * 0.75); y++) {
       if(rowCounts[y] >= minRowWidth) {
         if(faceTop === -1) faceTop = y;
         if(rowCounts[y] > peakWidth) peakWidth = rowCounts[y];
-        faceBottom = y;
-        // Detect neck narrowing below the chin (width drops below 55% of peak face width after at least 8% height)
-        if(faceBottom - faceTop > h * 0.07 && rowCounts[y] < peakWidth * 0.55) {
+        // Allow up to 4 consecutive narrow rows (bridges across dark sunglasses or bangs)
+        if(faceBottom - faceTop > h * 0.09 && rowCounts[y] < peakWidth * 0.52) {
+          narrowStreak++;
+          if(narrowStreak >= 4) break;
+        } else {
+          narrowStreak = 0;
+          faceBottom = y;
+        }
+        if(faceBottom - faceTop > h * 0.35) {
           break;
         }
-        // Cap maximum face height at 36% of image height so bare torso is never included
-        if(faceBottom - faceTop > h * 0.36) {
-          break;
+      } else if(faceTop !== -1 && (faceBottom - faceTop) > h * 0.09) {
+        narrowStreak++;
+        if(narrowStreak >= 4) break;
+      } else if(faceTop !== -1) {
+        narrowStreak++;
+        if(narrowStreak >= 3) {
+          faceTop = -1;
+          peakWidth = 0;
+          narrowStreak = 0;
         }
-      } else if(faceTop !== -1 && (faceBottom - faceTop) > h * 0.06) {
-        break;
-      } else {
-        faceTop = -1;
-        peakWidth = 0;
       }
     }
 
-    if(faceTop === -1 || faceBottom <= faceTop) {
+    if(faceTop === -1 || (faceBottom - faceTop) < h * 0.08) {
       return {
-        x: img.naturalWidth * 0.32,
+        x: img.naturalWidth * 0.30,
         y: img.naturalHeight * 0.18,
-        width: img.naturalWidth * 0.36,
-        height: img.naturalHeight * 0.32
+        width: img.naturalWidth * 0.40,
+        height: img.naturalHeight * 0.34
       };
     }
 
@@ -160,13 +167,13 @@
       }
     }
     xs.sort((a,b) => a - b);
-    const p10 = xs[Math.floor(xs.length * 0.08)] ?? w * 0.3;
-    const p90 = xs[Math.floor(xs.length * 0.92)] ?? w * 0.7;
+    const p10 = xs[Math.floor(xs.length * 0.06)] ?? w * 0.3;
+    const p90 = xs[Math.floor(xs.length * 0.94)] ?? w * 0.7;
     const cx = count ? sumX / count : (p10 + p90) / 2;
-    const fh = Math.max(h * 0.10, faceBottom - faceTop);
-    // Enforce realistic human face aspect ratio (width ~ 0.75 to 0.95 of height)
-    const rawW = Math.max(p90 - p10, fh * 0.72);
-    const fw = Math.min(rawW, fh * 0.98);
+    const fh = Math.max(h * 0.12, faceBottom - faceTop);
+    // Enforce realistic human face aspect ratio (width ~ 0.78 to 0.96 of height)
+    const rawW = Math.max(p90 - p10, fh * 0.78);
+    const fw = Math.min(rawW, fh * 0.96);
 
     return {
       x: Math.max(0, (cx - fw / 2) / scale),
