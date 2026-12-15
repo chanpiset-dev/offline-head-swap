@@ -11,6 +11,7 @@
   const initial=()=>({
     source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head'),feather:0,
     brightness:100,contrast:100,saturation:100,warmth:0,
+    brushMode:'erase',brushSize:18,strokes:[],
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false;
@@ -20,8 +21,7 @@
     if(!from.length)return;
     ++importVersion.source;
     ++importVersion.target;
-    $('sourceImportStatus').textContent='';
-    $('targetImportStatus').textContent='';
+    $('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';
     to.push(JSON.stringify(state));
     state=JSON.parse(from.pop());
     restoring=true;
@@ -64,7 +64,7 @@
     const version=++importVersion[id], status=$(id+'ImportStatus');
     try {
       const isSvg = /\.svg$/i.test(file.name) || file.type === 'image/svg+xml';
-      const isRaster = /\.(png|jpe?g|webp)$/i.test(file.name) || /^image\/(png|jpeg|webp)$/.test(file.type);
+      const isRaster = /\.(png|jpe?g|webp)$/i.test(file.name) \vert{}\vert{} /^image\/(png\vert{}jpeg\vert{}webp)$/.test(file.type);
       if(!isSvg && !isRaster) {
         throw Error('Please choose a .svg, .png, .jpg, or .webp file.');
       }
@@ -76,7 +76,10 @@
       addOptions(idx);
       state[id]=idx;
       state[id+'Mirror']=false;
-      if(id==='source')state.mask=preset(state.swapKind);
+      if(id==='source') {
+        state.mask=preset(state.swapKind);
+        state.strokes=[];
+      }
       status.textContent='Imported: '+file.name;
       render();
     }catch(err) {
@@ -98,7 +101,8 @@
     ['brightness','Brightness',50,150,1],
     ['contrast','Contrast',50,150,1],
     ['saturation','Saturation',0,200,1],
-    ['warmth','Warmth',-50,50,1]
+    ['warmth','Warmth',-50,50,1],
+    ['brushSize','Brush size',2,60,1]
   ];
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
   function get(k) {
@@ -107,52 +111,89 @@
 
   // Build controls and connect UI events.
   for(const id of ['source','target']) {
-    A.characters.forEach((c,i)=>$(id).add(new Option(c.name,i)));
-    $(id).onchange=()=> {
+    A.characters.forEach((c,i)=>$(id).add(new Option(c.name,i)));$(id).onchange=()=> {
       ++importVersion[id];
       state[id]=Number($(id).value);
+      if(id==='source')state.strokes=[];
       $(id+'ImportStatus').textContent='';
       render();
     };
   }
   const categories= {
     mask:['cx','cy','rx','ry'],
+    eraser:['brushSize'],
     placement:['scale','rotation','x','y'],
     blend:['feather','brightness','contrast','saturation','warmth']
   };
   let category='mask',selected='cx',rulerDrag=null;
   const glyph= {
     cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',
-    feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨'
+    feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
+    brushSize:'●'
   };
   const definition=()=>sliderDefs.find(d=>d[0]===selected);
-  function format(k,v) {
-    if(['scale','feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%'.replace('%',k==='scale'?'': '');
-    if(k==='scale')return Math.round(v*100)+'%';
-    if(k==='rotation')return Math.round(v)+'°';
-    if(k==='warmth')return (v>0?'+':'')+Math.round(v);
-    return Math.round(v);
-  }
-  // Clean percentage formatting
   function formatValue(k,v) {
     if(k==='scale')return Math.round(v*100)+'%';
     if(['feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
     if(k==='rotation')return Math.round(v)+'°';
     if(k==='warmth')return (v>0?'+':'')+Math.round(v);
+    if(k==='brushSize')return Math.round(v)+'px';
     return Math.round(v);
   }
   function updateRuler() {
-    const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');
-    $('rulerLabel').textContent=label;
+    const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');$('rulerLabel').textContent=label;
     $('rulerValue').textContent=formatValue(k,v);
     for(const [key,value] of [['min',min],['max',max],['now',v],['text',formatValue(k,v)]])r.setAttribute('aria-value'+key,String(value));
     r.style.setProperty('--offset',(-Math.round((v-min)/step)*5)+'px');
-    for(const b of $('toolStrip').children)b.setAttribute('aria-pressed',String(b.dataset.key===selected));
+    for(const b of $('toolStrip').children) {
+      if(b.dataset.key)b.setAttribute('aria-pressed',String(b.dataset.key===selected));
+      if(b.dataset.brush)b.setAttribute('aria-pressed',String(b.dataset.brush===state.brushMode));
+    }
+  }
+  function ensureEraserTab() {
+    if($('eraserTab'))return;
+    const btn=document.createElement('button');
+    btn.id='eraserTab';
+    btn.type='button';
+    btn.textContent='Eraser';
+    btn.setAttribute('aria-pressed','false');
+    btn.onclick=()=>tools('eraser');
+    $('maskTab').after(btn);
   }
   function tools(next) {
     category=next;
     selected=categories[next][0];
     $('toolStrip').replaceChildren();
+    if(next==='eraser') {
+      for(const [modeKey,label,sym] of [['erase','Erase','⌫'],['restore','Restore','✎']]) {
+        const b=document.createElement('button'),icon=document.createElement('span');
+        b.type='button';
+        b.dataset.brush=modeKey;
+        b.className='tool-button';
+        icon.className='tool-symbol';
+        icon.textContent=sym;
+        icon.setAttribute('aria-hidden','true');
+        b.append(icon,document.createTextNode(label));
+        b.onclick=()=> {
+          state.brushMode=modeKey;
+          updateRuler();
+        };
+        $('toolStrip').append(b);
+      }
+      const clearBtn=document.createElement('button'),icon=document.createElement('span');
+      clearBtn.type='button';
+      clearBtn.className='tool-button';
+      icon.className='tool-symbol';
+      icon.textContent='↺';
+      icon.setAttribute('aria-hidden','true');
+      clearBtn.append(icon,document.createTextNode('Clear strokes'));
+      clearBtn.onclick=()=> {
+        if(!state.strokes.length)return;
+        state.strokes=[];
+        render();
+      };
+      $('toolStrip').append(clearBtn);
+    }
     for(const key of categories[next]) {
       const b=document.createElement('button'),icon=document.createElement('span');
       b.type='button';
@@ -168,7 +209,10 @@
       };
       $('toolStrip').append(b);
     }
-    for(const c of Object.keys(categories))$(c+'Tab').setAttribute('aria-pressed',String(c===category));
+    for(const c of Object.keys(categories)) {
+      const tab=$(c+'Tab');
+      if(tab)tab.setAttribute('aria-pressed',String(c===category));
+    }
     updateRuler();
   }
   function setValue(k,value) {
@@ -210,7 +254,10 @@
     e.preventDefault();
     setValue(k,values[e.key]);
   });
-  for(const key of Object.keys(categories))$(key+'Tab').onclick=()=>tools(key);
+  for(const key of Object.keys(categories)) {
+    const tab=$(key+'Tab');
+    if(tab)tab.onclick=()=>tools(key);
+  }
 
   // Compositing mode and preview rendering.
   function setKind(kind) {
@@ -224,8 +271,7 @@
     state.mode='composite';
     render();
   }
-  $('faceMode').onclick=()=>setKind('face');
-  $('headMode').onclick=()=>setKind('head');
+  $('faceMode').onclick=()=>setKind('face');$('headMode').onclick=()=>setKind('head');
   function targetOriginal() {
     const t=library[state.target];
     return backdrop(t)+A.flip(body(t)+head(t),state.targetMirror);
@@ -244,18 +290,29 @@
       `<feColorMatrix type="saturate" values="${sat.toFixed(4)}"/>`+
       `</filter>`;
   }
+  function strokePaths(forPreview=false) {
+    if(!state.strokes||!state.strokes.length)return '';
+    return state.strokes.map(st=>{
+      const d=st.pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
+      const color=forPreview?(st.mode==='erase'?'rgba(239,68,68,0.45)':'rgba(34,197,94,0.35)'):(st.mode==='erase'?'#000':'#fff');
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join('');
+  }
   function composite() {
     const s=library[state.source],t=library[state.target];
     const transform='translate('+(160+state.x)+' '+(143+state.y)+') rotate('+state.rotation+') scale('+state.scale+') translate(-160 -143)';
     const filterDef=colorFilter();
     const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+A.flip(head(s),state.sourceMirror)+'</g>';
     const m=state.mask, edge=state.feather;
-    const defs='<defs>'+filterDef+'<clipPath id="resultClip">'+M.ellipse(m)+'</clipPath>'+(edge?'<radialGradient id="edgeFade"><stop offset="'+
-    (100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="white" stop-opacity="0"/></radialGradient><mask id="edgeMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080" mask-type="alpha"><g fill="url(#edgeFade)">'+
-    M.ellipse(m)+'</g></mask>':'')+'</defs>';
+    const baseFill=edge?'url(#edgeFade)':'white';
+    const edgeGrad=edge?'<radialGradient id="edgeFade"><stop offset="'+(100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="white" stop-opacity="0"/></radialGradient>':'';
+    const defs='<defs>'+filterDef+edgeGrad+
+      '<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080" mask-type="alpha">'+
+      '<g fill="'+baseFill+'">'+M.ellipse(m)+'</g>'+strokePaths(false)+
+      '</mask></defs>';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
     return backdrop(t)+A.flip(body(t)+(keepTargetHead?head(t):''),state.targetMirror)+defs+'<g transform="'+
-    transform+'" data-placement="true"><g '+(edge?'mask="url(#edgeMask)"':'clip-path="url(#resultClip)"')+'>'+sourceLayer+
+    transform+'" data-placement="true"><g mask="url(#cutoutMask)">'+sourceLayer+
     '</g></g>';
   }
   function render() {
@@ -271,40 +328,62 @@
     const s=library[state.source];
     $('source').value=state.source;
     $('target').value=state.target;
-    $('sourceView').innerHTML=backdrop(s)+A.flip(body(s)+head(s),state.sourceMirror)+(state.overlay?M.overlay(state.mask):'');
-    $('targetView').innerHTML=targetOriginal();
-    $('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?'<rect width="320" height="360" fill="#101010"/><g fill="#fff">'+
-    M.ellipse(state.mask)+'</g>':composite();
-    $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
-    $('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
-    $('swapDescription').textContent=state.swapKind==='face'?'Face Swap: transfer the selected facial region while retaining the target head and hair outside the selection.':'Full Head Swap: replace the target head with the selected source head, including hair.';
-    $('overlay').checked=state.overlay;
+    const sourceOverlay=state.overlay?(strokePaths(true)+M.overlay(state.mask)):'';
+    $('sourceView').innerHTML=backdrop(s)+A.flip(body(s)+head(s),state.sourceMirror)+sourceOverlay;
+    $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
+    $('targetView').innerHTML=targetOriginal();$('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?'<rect width="320" height="360" fill="#101010"/><g fill="#fff">'+
+    M.ellipse(state.mask)+'</g>'+strokePaths(false):composite();
+    $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));$('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
+    $('swapDescription').textContent=state.swapKind==='face'?'Face Swap: transfer the selected facial region while retaining the target head and hair outside the selection.':'Full Head Swap: replace the target head with the selected source head, including hair.';$('overlay').checked=state.overlay;
     $('cleanup').checked=state.cleanup;
     $('mode').value=state.mode;
     for(const [id,key] of [['mirrorSource','sourceMirror'],['mirrorTarget','targetMirror']])$(id).setAttribute('aria-pressed',String(state[key]));
     updateRuler();
   }
 
-  // Pointer interaction.
+  // Pointer interaction (Mask handles + Freehand Eraser brush).
   const sourceView=$('sourceView'), resultView=$('resultView');
+  let brushing=null;
+  function svgPoint(svgEl,e) {
+    const p=svgEl.createSVGPoint();
+    p.x=e.clientX;
+    p.y=e.clientY;
+    return p.matrixTransform(svgEl.getScreenCTM().inverse());
+  }
   sourceView.addEventListener('pointerdown',e=> {
-    if(e.target.getAttribute('data-handle'))beginGesture();
-  });
+    if(e.target.getAttribute('data-handle')) {
+      beginGesture();
+      return;
+    }
+    if(category==='eraser'&&e.button===0) {
+      beginGesture();
+      const p=svgPoint(sourceView,e);
+      const stroke={mode:state.brushMode,size:state.brushSize,pts:[[p.x,p.y],[p.x+0.1,p.y]]};
+      state.strokes=[...(state.strokes||[]),stroke];
+      brushing={id:e.pointerId,stroke};
+      sourceView.setPointerCapture(e.pointerId);
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      render();
+    }
+  },true);
+  sourceView.addEventListener('pointermove',e=> {
+    if(!brushing||brushing.id!==e.pointerId)return;
+    const p=svgPoint(sourceView,e);
+    brushing.stroke.pts.push([p.x,p.y]);
+    e.stopImmediatePropagation();
+    render();
+  },true);
   M.bind(sourceView,()=>state.mask,m=> {
+    if(brushing)return;
     state.mask=m;
     render();
   });
   let placement=null;
-  function position(e) {
-    const p=resultView.createSVGPoint();
-    p.x=e.clientX;
-    p.y=e.clientY;
-    return p.matrixTransform(resultView.getScreenCTM().inverse());
-  }
   resultView.addEventListener('pointerdown',e=> {
     if(state.mode!=='composite'||!e.target.closest('[data-placement]')||e.button!==0)return;
     beginGesture();
-    const p=position(e);
+    const p=svgPoint(resultView,e);
     placement= {
       id:e.pointerId,x:p.x,y:p.y,ox:state.x,oy:state.y
     };
@@ -313,7 +392,7 @@
   });
   resultView.addEventListener('pointermove',e=> {
     if(!placement||placement.id!==e.pointerId)return;
-    const p=position(e);
+    const p=svgPoint(resultView,e);
     state.x=Math.max(-320,Math.min(320,Math.round(placement.ox+p.x-placement.x)));
     state.y=Math.max(-360,Math.min(360,Math.round(placement.oy+p.y-placement.y)));
     render();
@@ -323,55 +402,45 @@
       if(placement&&placement.id===e.pointerId)placement=null;
       endGesture();
     });
-    sourceView.addEventListener(event,endGesture);
+    sourceView.addEventListener(event,e=> {
+      if(brushing&&brushing.id===e.pointerId)brushing=null;
+      endGesture();
+    });
   }
   window.addEventListener('pointerup',endGesture);
   window.addEventListener('pointercancel',endGesture);
 
   // Toolbar actions.
   $('illUndo').onclick=()=>undoState(past,future);
-  $('illRedo').onclick=()=>undoState(future,past);
-  $('mirrorSource').onclick=()=> {
+  $('illRedo').onclick=()=>undoState(future,past);$('mirrorSource').onclick=()=> {
     state.sourceMirror=!state.sourceMirror;
     state.mask.cx=320-state.mask.cx;
+    if(state.strokes)state.strokes=state.strokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[320-x,y])}));
     render();
   };
-  $('mirrorTarget').onclick=()=> {
-    state.targetMirror=!state.targetMirror;
-    render();
-  };
-  $('overlay').onchange=e=> {
+  $('mirrorTarget').onclick=()=> { state.targetMirror=!state.targetMirror; render(); };$('overlay').onchange=e=> {
     state.overlay=e.target.checked;
     render();
   };
-  $('cleanup').onchange=e=> {
-    state.cleanup=e.target.checked;
-    render();
-  };
-  $('mode').onchange=e=> {
+  $('cleanup').onchange=e=> { state.cleanup=e.target.checked; render(); };$('mode').onchange=e=> {
     state.mode=e.target.value;
     render();
   };
-  $('resetMask').onclick=()=> {
-    state.mask=preset(state.swapKind);
-    render();
-  };
-  $('reset').onclick=()=> {
+  $('resetMask').onclick=()=> { state.mask=preset(state.swapKind); state.strokes=[]; render(); };$('reset').onclick=()=> {
     ++importVersion.source;
     ++importVersion.target;
     state=initial();
-    $('sourceImportStatus').textContent='';
-    $('targetImportStatus').textContent='';
+    $('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';
     render();
   };
   $('swap').onclick=()=> {
     ++importVersion.source;
     ++importVersion.target;
-    $('sourceImportStatus').textContent='';
-    $('targetImportStatus').textContent='';
+    $('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
     state.mask=preset(state.swapKind);
+    state.strokes=[];
     render();
   };
 
@@ -403,14 +472,4 @@
       setTimeout(()=>URL.revokeObjectURL(png),1000);
       $('status').textContent='PNG exported';
     }catch(e) {
-      $('status').textContent=e.message;
-    }finally {
-      URL.revokeObjectURL(url);
-      $('save').disabled=false;
-    }
-  };
-
-  // Initialize the interface.
-  tools('mask');
-  render();
-})();
+      $('
