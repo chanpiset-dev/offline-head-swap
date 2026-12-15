@@ -70,3 +70,7 @@ HEAD / LAB no longer checks total SVG file bytes or text length against a fixed 
 ## Phase 5.0.2 — Photo editor 4.4.1
 
 PHOTO / LAB no longer rejects files based on a fixed byte-size limit. JPEG/JPG, PNG, WebP and browser-supported HEIC/HEIF retain extension and signature validation. Images are still resized to at most 2048 pixels per side for editing after native decoding; very large files may exceed browser memory. Both photo slots remain independent and local. The illustration studio remains restricted to fictional vector artwork. The new script filename and photo link version prevent reuse of the old capped importer.
+
+## Phase 5.1 — Unified image studio
+
+The root index.html now opens the Photos workspace by default, with native JPG/JPEG, PNG, WebP and browser-supported HEIC/HEIF selection, two independent photo slots, crop, zoom, mirror, rotation, color controls, undo/redo and PNG export. There is no fixed file-byte cap; the existing 2048 px editing resolution and native decoder limits remain. The Illustrated characters tab retains the existing SVG-only compositing editor. Both workspaces remain in the same page, preserving their session state when switching tabs. Old photo.html links remain usable. Ordinary photographs are edited independently, not composited or transferred between slots. No external runtime requests are added.
