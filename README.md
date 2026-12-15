@@ -1,4 +1,4 @@
-# HEAD / LAB 5.0
+# HEAD / LAB 5.0.1
 
 An offline, AI-free fictional character illustration editor and separate two-slot photo editor. No external libraries, external runtime requests, model weights or API keys.
 
@@ -62,3 +62,7 @@ Photo mode: per-slot horizontal/vertical mirror and 90° rotation buttons, Trans
 ## Phase 5.0 — Illustrated Face & Head Compositing
 
 Face Swap retains the target vector head beneath a masked source region. Full Head Swap replaces the target head and uses a larger selection preset. Switching modes resets mask and placement (undoable); the geometric selection does not semantically identify hair or facial anatomy. Mask handles and result drag remain available; the Mask / Transform / Blend dock has a single keyboard- and pointer-operated ruler. Existing restricted SVG imports, independent mirrors, feathering, preview modes and labeled PNG export remain. PHOTO / LAB is unchanged. Versioned main assets prevent mixed-release caching. Automated mock interaction tests are not a substitute for actual browser rendering and physical touch testing.
+
+## Phase 5.0.1
+
+HEAD / LAB no longer checks total SVG file bytes or text length against a fixed cap. Unsupported file formats have a separate error. Simple vector shapes, 400-element / depth-16 complexity limits, attribute length limits, namespace and attribute restrictions, and the 320 × 360 viewBox remain mandatory. Actual memory and parser limits depend on the browser. PHOTO / LAB and its 20 MiB per-photo limit are unchanged. No raster compositing added.

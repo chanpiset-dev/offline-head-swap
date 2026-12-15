@@ -4,8 +4,8 @@ const read=p=>fs.readFileSync(path.join(root,p),'utf8');
 class El{constructor(){this.children=[];this.events={};this.attrs={};this.dataset={};this.style={setProperty(){}};this.value='';this.innerHTML='';}setAttribute(k,v){this.attrs[k]=v;}addEventListener(k,f){(this.events[k]??=[]).push(f);}fire(k,e){for(const f of this.events[k]||[])f(e);}add(x){this.children.push(x);}append(...x){this.children.push(...x);}replaceChildren(){this.children=[];}setPointerCapture(){}createSVGPoint(){return {matrixTransform(){return {x:this.x,y:this.y}}};}getScreenCTM(){return {inverse(){return {}}}}}
 const els=Object.fromEntries([...read('index.html').matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new El()]));
 const w=new El(), doc={getElementById:k=>els[k],createElement:()=>new El(),createTextNode:s=>s};const Option=function(name,value){this.name=name;this.value=value;};
-for(const p of ['src/editor/artwork.js','src/editor/mask.js','src/editor/import.js'])new Function('window',read(p))(w);
-new Function('window','document','Option',read('src/main-v500.js'))(w,doc,Option);
+for(const p of ['src/editor/artwork.js','src/editor/mask.js','src/editor/import-v501.js'])new Function('window',read(p))(w);
+new Function('window','document','Option',read('src/main-v501.js'))(w,doc,Option);
 const e=els, M=w.MaskEditor,A=w.Artwork;
 let count=0;function test(name,fn){fn();count++;console.log('PASS '+name);}
 const head=A.head(A.characters[1]), body=A.body(A.characters[1]);const view=()=>e.resultView.innerHTML;
@@ -24,5 +24,7 @@ test('Reset returns head mode and initial placement',()=>{e.reset.onclick();asse
 test('Mask geometry movement',()=>assert.equal(M.adjust(M.initial(),'move',10,-5).cx,170));
 test('Mask geometry resize',()=>assert.equal(M.adjust(M.initial(),'right',20,0).rx,110));
 test('Mask geometry limits',()=>assert.equal(M.normalize({cx:-1,cy:999,rx:0,ry:999}).ry,180));
-test('Restricted vector parser excludes raster tags',()=>{assert.ok(!read('src/editor/import.js').includes("'image'"));assert.ok(read('src/editor/import.js').includes("['head','body']"));});
+test('Restricted vector parser excludes raster tags',()=>{assert.ok(!read('src/editor/import-v501.js').includes("'image'"));assert.ok(read('src/editor/import-v501.js').includes("['head','body']"));});
+test('No fixed SVG byte or text cap remains',()=>{assert.ok(!read('src/main-v501.js').includes('file.size'));assert.ok(!read('src/editor/import-v501.js').includes('xml.length'));});
+test('Vector complexity and entity checks retained',()=>{const s=read('src/editor/import-v501.js');assert.ok(s.includes('++count>400'));assert.ok(s.includes('depth>16'));assert.ok(s.includes('<!ENTITY'));});
 console.log(count+' mock interaction / geometry tests passed');
