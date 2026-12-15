@@ -10,6 +10,7 @@
   };
   const initial=()=>({
     source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head'),feather:0,
+    brightness:100,contrast:100,saturation:100,warmth:0,
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false;
@@ -83,10 +84,22 @@
     }
   };
 
-  // Editing control definitions (expanded scale, rotation, placement, and feather ranges).
-  const sliderDefs=[['cx','Mask X',0,320,1],['cy','Mask Y',0,360,1],['rx','Mask width',12,170,1],['ry',
-  'Mask height',12,180,1],['scale','Head scale',0.01,3,0.01],['rotation','Rotation',-180,180,1],['x','Placement X',
-  -320,320,1],['y','Placement Y',-360,360,1],['feather','Edge feather',0,100,1]];
+  // Editing control definitions.
+  const sliderDefs=[
+    ['cx','Mask X',0,320,1],
+    ['cy','Mask Y',0,360,1],
+    ['rx','Mask width',12,170,1],
+    ['ry','Mask height',12,180,1],
+    ['scale','Head scale',0.01,3,0.01],
+    ['rotation','Rotation',-180,180,1],
+    ['x','Placement X',-320,320,1],
+    ['y','Placement Y',-360,360,1],
+    ['feather','Edge feather',0,100,1],
+    ['brightness','Brightness',50,150,1],
+    ['contrast','Contrast',50,150,1],
+    ['saturation','Saturation',0,200,1],
+    ['warmth','Warmth',-50,50,1]
+  ];
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
   function get(k) {
     return isMask(k)?state.mask[k]:state[k];
@@ -103,21 +116,36 @@
     };
   }
   const categories= {
-    mask:['cx','cy','rx','ry'],placement:['scale','rotation','x','y'],blend:['feather']
+    mask:['cx','cy','rx','ry'],
+    placement:['scale','rotation','x','y'],
+    blend:['feather','brightness','contrast','saturation','warmth']
   };
   let category='mask',selected='cx',rulerDrag=null;
   const glyph= {
-    cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',feather:'◐'
+    cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',
+    feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨'
   };
   const definition=()=>sliderDefs.find(d=>d[0]===selected);
   function format(k,v) {
-    return k==='scale'?Math.round(v*100)+'%':k==='rotation'?Math.round(v)+'°':k==='feather'?Math.round(v)+'%':Math.round(v);
+    if(['scale','feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%'.replace('%',k==='scale'?'': '');
+    if(k==='scale')return Math.round(v*100)+'%';
+    if(k==='rotation')return Math.round(v)+'°';
+    if(k==='warmth')return (v>0?'+':'')+Math.round(v);
+    return Math.round(v);
+  }
+  // Clean percentage formatting
+  function formatValue(k,v) {
+    if(k==='scale')return Math.round(v*100)+'%';
+    if(['feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
+    if(k==='rotation')return Math.round(v)+'°';
+    if(k==='warmth')return (v>0?'+':'')+Math.round(v);
+    return Math.round(v);
   }
   function updateRuler() {
     const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');
     $('rulerLabel').textContent=label;
-    $('rulerValue').textContent=format(k,v);
-    for(const [key,value] of [['min',min],['max',max],['now',v],['text',format(k,v)]])r.setAttribute('aria-value'+key,String(value));
+    $('rulerValue').textContent=formatValue(k,v);
+    for(const [key,value] of [['min',min],['max',max],['now',v],['text',formatValue(k,v)]])r.setAttribute('aria-value'+key,String(value));
     r.style.setProperty('--offset',(-Math.round((v-min)/step)*5)+'px');
     for(const b of $('toolStrip').children)b.setAttribute('aria-pressed',String(b.dataset.key===selected));
   }
@@ -202,12 +230,27 @@
     const t=library[state.target];
     return backdrop(t)+A.flip(body(t)+head(t),state.targetMirror);
   }
+  function colorFilter() {
+    const b=(state.brightness??100)/100, c=(state.contrast??100)/100, sat=(state.saturation??100)/100, w=(state.warmth??0)/100;
+    if(b===1&&c===1&&sat===1&&w===0)return '';
+    const rSlope=b*c*(1+w*0.35), gSlope=b*c*(1+w*0.1), bSlope=b*c*(1-w*0.4);
+    const intercept=0.5*(1-c);
+    return `<filter id="skinTone" color-interpolation-filters="sRGB">`+
+      `<feComponentTransfer>`+
+      `<feFuncR type="linear" slope="${rSlope.toFixed(4)}" intercept="${intercept.toFixed(4)}"/>`+
+      `<feFuncG type="linear" slope="${gSlope.toFixed(4)}" intercept="${intercept.toFixed(4)}"/>`+
+      `<feFuncB type="linear" slope="${bSlope.toFixed(4)}" intercept="${intercept.toFixed(4)}"/>`+
+      `</feComponentTransfer>`+
+      `<feColorMatrix type="saturate" values="${sat.toFixed(4)}"/>`+
+      `</filter>`;
+  }
   function composite() {
     const s=library[state.source],t=library[state.target];
     const transform='translate('+(160+state.x)+' '+(143+state.y)+') rotate('+state.rotation+') scale('+state.scale+') translate(-160 -143)';
-    const sourceLayer=(state.cleanup?'':backdrop(s))+A.flip(head(s),state.sourceMirror);
+    const filterDef=colorFilter();
+    const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+A.flip(head(s),state.sourceMirror)+'</g>';
     const m=state.mask, edge=state.feather;
-    const defs='<defs><clipPath id="resultClip">'+M.ellipse(m)+'</clipPath>'+(edge?'<radialGradient id="edgeFade"><stop offset="'+
+    const defs='<defs>'+filterDef+'<clipPath id="resultClip">'+M.ellipse(m)+'</clipPath>'+(edge?'<radialGradient id="edgeFade"><stop offset="'+
     (100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="white" stop-opacity="0"/></radialGradient><mask id="edgeMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080" mask-type="alpha"><g fill="url(#edgeFade)">'+
     M.ellipse(m)+'</g></mask>':'')+'</defs>';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
