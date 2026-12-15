@@ -83,10 +83,10 @@
     }
   };
 
-  // Editing control definitions.
+  // Editing control definitions (expanded scale, rotation, placement, and feather ranges).
   const sliderDefs=[['cx','Mask X',0,320,1],['cy','Mask Y',0,360,1],['rx','Mask width',12,170,1],['ry',
-  'Mask height',12,180,1],['scale','Head scale',0.5,1.6,0.01],['rotation','Rotation',-45,45,1],['x','Placement X',
-  -100,100,1],['y','Placement Y',-100,100,1],['feather','Edge feather',0,40,1]];
+  'Mask height',12,180,1],['scale','Head scale',0.01,3,0.01],['rotation','Rotation',-180,180,1],['x','Placement X',
+  -320,320,1],['y','Placement Y',-360,360,1],['feather','Edge feather',0,100,1]];
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
   function get(k) {
     return isMask(k)?state.mask[k]:state[k];
@@ -271,8 +271,8 @@
   resultView.addEventListener('pointermove',e=> {
     if(!placement||placement.id!==e.pointerId)return;
     const p=position(e);
-    state.x=Math.max(-100,Math.min(100,Math.round(placement.ox+p.x-placement.x)));
-    state.y=Math.max(-100,Math.min(100,Math.round(placement.oy+p.y-placement.y)));
+    state.x=Math.max(-320,Math.min(320,Math.round(placement.ox+p.x-placement.x)));
+    state.y=Math.max(-360,Math.min(360,Math.round(placement.oy+p.y-placement.y)));
     render();
   });
   for(const event of ['pointerup','pointercancel','lostpointercapture']) {
