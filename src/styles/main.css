@@ -2,3 +2,5 @@
 .upload{padding:9px;background:#101923;border:1px dashed var(--line);border-radius:8px;color:var(--ink)}.upload input{display:block;width:100%;margin-top:6px;font-size:12px}a{color:var(--accent)}#sourceImportStatus,#targetImportStatus{font-size:12px;overflow-wrap:anywhere;margin:4px 0}
 
 .grid>section,.panel-top,.panel-footer{min-width:0}.grid>section>svg{touch-action:auto}#sourceView{touch-action:none}.upload input{max-width:100%}.panel-footer{align-self:start}@media(min-width:751px){.grid{grid-template-rows:auto auto 1fr;row-gap:0}.grid>section{display:grid;grid-template-rows:subgrid;grid-row:span 3;row-gap:0}.grid>section>svg{align-self:start}}
+
+.photo-entry{display:inline-flex;align-items:center;padding:8px 11px;border:1px solid var(--line);border-radius:8px;text-decoration:none;color:var(--accent)}
