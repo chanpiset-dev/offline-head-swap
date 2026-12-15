@@ -21,7 +21,8 @@
     if(!from.length)return;
     ++importVersion.source;
     ++importVersion.target;
-    $('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';
+    $('sourceImportStatus').textContent='';
+    $('targetImportStatus').textContent='';
     to.push(JSON.stringify(state));
     state=JSON.parse(from.pop());
     restoring=true;
@@ -64,7 +65,7 @@
     const version=++importVersion[id], status=$(id+'ImportStatus');
     try {
       const isSvg = /\.svg$/i.test(file.name) || file.type === 'image/svg+xml';
-      const isRaster = /\.(png|jpe?g|webp)$/i.test(file.name) \vert{}\vert{} /^image\/(png\vert{}jpeg\vert{}webp)$/.test(file.type);
+      const isRaster = /\.(png|jpe?g|webp)$/i.test(file.name) || /^image\/(png|jpeg|webp)$/.test(file.type);
       if(!isSvg && !isRaster) {
         throw Error('Please choose a .svg, .png, .jpg, or .webp file.');
       }
@@ -111,7 +112,8 @@
 
   // Build controls and connect UI events.
   for(const id of ['source','target']) {
-    A.characters.forEach((c,i)=>$(id).add(new Option(c.name,i)));$(id).onchange=()=> {
+    A.characters.forEach((c,i)=>$(id).add(new Option(c.name,i)));
+    $(id).onchange=()=> {
       ++importVersion[id];
       state[id]=Number($(id).value);
       if(id==='source')state.strokes=[];
@@ -141,7 +143,8 @@
     return Math.round(v);
   }
   function updateRuler() {
-    const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');$('rulerLabel').textContent=label;
+    const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');
+    $('rulerLabel').textContent=label;
     $('rulerValue').textContent=formatValue(k,v);
     for(const [key,value] of [['min',min],['max',max],['now',v],['text',formatValue(k,v)]])r.setAttribute('aria-value'+key,String(value));
     r.style.setProperty('--offset',(-Math.round((v-min)/step)*5)+'px');
@@ -271,7 +274,8 @@
     state.mode='composite';
     render();
   }
-  $('faceMode').onclick=()=>setKind('face');$('headMode').onclick=()=>setKind('head');
+  $('faceMode').onclick=()=>setKind('face');
+  $('headMode').onclick=()=>setKind('head');
   function targetOriginal() {
     const t=library[state.target];
     return backdrop(t)+A.flip(body(t)+head(t),state.targetMirror);
@@ -331,10 +335,13 @@
     const sourceOverlay=state.overlay?(strokePaths(true)+M.overlay(state.mask)):'';
     $('sourceView').innerHTML=backdrop(s)+A.flip(body(s)+head(s),state.sourceMirror)+sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
-    $('targetView').innerHTML=targetOriginal();$('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?'<rect width="320" height="360" fill="#101010"/><g fill="#fff">'+
+    $('targetView').innerHTML=targetOriginal();
+    $('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?'<rect width="320" height="360" fill="#101010"/><g fill="#fff">'+
     M.ellipse(state.mask)+'</g>'+strokePaths(false):composite();
-    $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));$('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
-    $('swapDescription').textContent=state.swapKind==='face'?'Face Swap: transfer the selected facial region while retaining the target head and hair outside the selection.':'Full Head Swap: replace the target head with the selected source head, including hair.';$('overlay').checked=state.overlay;
+    $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
+    $('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
+    $('swapDescription').textContent=state.swapKind==='face'?'Face Swap: transfer the selected facial region while retaining the target head and hair outside the selection.':'Full Head Swap: replace the target head with the selected source head, including hair.';
+    $('overlay').checked=state.overlay;
     $('cleanup').checked=state.cleanup;
     $('mode').value=state.mode;
     for(const [id,key] of [['mirrorSource','sourceMirror'],['mirrorTarget','targetMirror']])$(id).setAttribute('aria-pressed',String(state[key]));
@@ -412,31 +419,47 @@
 
   // Toolbar actions.
   $('illUndo').onclick=()=>undoState(past,future);
-  $('illRedo').onclick=()=>undoState(future,past);$('mirrorSource').onclick=()=> {
+  $('illRedo').onclick=()=>undoState(future,past);
+  $('mirrorSource').onclick=()=> {
     state.sourceMirror=!state.sourceMirror;
     state.mask.cx=320-state.mask.cx;
     if(state.strokes)state.strokes=state.strokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[320-x,y])}));
     render();
   };
-  $('mirrorTarget').onclick=()=> { state.targetMirror=!state.targetMirror; render(); };$('overlay').onchange=e=> {
+  $('mirrorTarget').onclick=()=> {
+    state.targetMirror=!state.targetMirror;
+    render();
+  };
+  $('overlay').onchange=e=> {
     state.overlay=e.target.checked;
     render();
   };
-  $('cleanup').onchange=e=> { state.cleanup=e.target.checked; render(); };$('mode').onchange=e=> {
+  $('cleanup').onchange=e=> {
+    state.cleanup=e.target.checked;
+    render();
+  };
+  $('mode').onchange=e=> {
     state.mode=e.target.value;
     render();
   };
-  $('resetMask').onclick=()=> { state.mask=preset(state.swapKind); state.strokes=[]; render(); };$('reset').onclick=()=> {
+  $('resetMask').onclick=()=> {
+    state.mask=preset(state.swapKind);
+    state.strokes=[];
+    render();
+  };
+  $('reset').onclick=()=> {
     ++importVersion.source;
     ++importVersion.target;
     state=initial();
-    $('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';
+    $('sourceImportStatus').textContent='';
+    $('targetImportStatus').textContent='';
     render();
   };
   $('swap').onclick=()=> {
     ++importVersion.source;
     ++importVersion.target;
-    $('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';
+    $('sourceImportStatus').textContent='';
+    $('targetImportStatus').textContent='';
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
     state.mask=preset(state.swapKind);
@@ -472,4 +495,15 @@
       setTimeout(()=>URL.revokeObjectURL(png),1000);
       $('status').textContent='PNG exported';
     }catch(e) {
-      $('
+      $('status').textContent=e.message;
+    }finally {
+      URL.revokeObjectURL(url);
+      $('save').disabled=false;
+    }
+  };
+
+  // Initialize the interface.
+  ensureEraserTab();
+  tools('mask');
+  render();
+})();
