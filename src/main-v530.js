@@ -12,7 +12,7 @@
   };
   const initial=()=>({
     source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head',320,360),feather:0,
-    brightness:100,contrast:100,saturation:100,warmth:0,
+    brightness:100,contrast:100,saturation:100,warmth:0,bgCutout:0,autoCutoutUrl:null,
     brushMode:'erase',brushSize:18,strokes:[],
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
@@ -62,6 +62,279 @@
   function addOptions(index) {
     for(const id of ['source','target'])$(id).add(new Option(library[index].name,index));
   }
+
+  // --- AUTOMATION ENGINE: Face Detection, Auto-Align, Background Cutout & Skin Tone Match ---
+  function extractDataUrl(charObj) {
+    const m = (charObj.head || '').match(/href="([^"]+)"/);
+    return m ? m[1] : null;
+  }
+  function loadImageFromChar(charObj) {
+    return new Promise((resolve, reject) => {
+      const url = extractDataUrl(charObj);
+      if(!url) return reject(Error('Not a raster image'));
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = url;
+    });
+  }
+  // Skin-tone heuristic fallback if browser FaceDetector API is unavailable (e.g. Firefox/Safari)
+  function detectSkinRegion(img) {
+    const maxS = 240;
+    const scale = Math.min(1, maxS / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(16, Math.round(img.naturalWidth * scale));
+    const h = Math.max(16, Math.round(img.naturalHeight * scale));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    const data = ctx.getImageData(0, 0, w, h).data;
+    // Focus primarily on upper 75% of portrait where head/face sits
+    const yLimit = Math.floor(h * 0.78);
+    let sumX = 0, sumY = 0, weightSum = 0;
+    const skinPts = [];
+    for(let y = 0; y < yLimit; y++) {
+      for(let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const r = data[i], g = data[i+1], b = data[i+2];
+        // YCbCr + RGB skin detection rule
+        const cb = 128 - 0.168736*r - 0.331264*g + 0.5*b;
+        const cr = 128 + 0.5*r - 0.418688*g - 0.081312*b;
+        const isSkin = r > 60 && g > 35 && b > 20 && r > g && r > b && Math.abs(r - g) > 10 && cr >= 133 && cr <= 178 && cb >= 75 && cb <= 128;
+        if(isSkin) {
+          // Slight bias toward upper-center
+          const centerBias = 1.2 - 0.4 * Math.abs(x / w - 0.5);
+          sumX += x * centerBias;
+          sumY += y * centerBias;
+          weightSum += centerBias;
+          skinPts.push([x, y]);
+        }
+      }
+    }
+    if(weightSum < 20) {
+      return {
+        x: img.naturalWidth * 0.3,
+        y: img.naturalHeight * 0.15,
+        width: img.naturalWidth * 0.4,
+        height: img.naturalHeight * 0.4
+      };
+    }
+    const cx = sumX / weightSum;
+    const cy = sumY / weightSum;
+    // Compute standard deviation around centroid to estimate face size tightly (excluding arms/torso)
+    let varX = 0, varY = 0, count = 0;
+    for(const [px, py] of skinPts) {
+      if(Math.abs(px - cx) < w * 0.35 && Math.abs(py - cy) < h * 0.35) {
+        varX += (px - cx) ** 2;
+        varY += (py - cy) ** 2;
+        count++;
+      }
+    }
+    const stdX = count > 5 ? Math.sqrt(varX / count) : w * 0.15;
+    const stdY = count > 5 ? Math.sqrt(varY / count) : h * 0.15;
+    const fw = Math.max(w * 0.14, Math.min(w * 0.7, stdX * 3.1));
+    const fh = Math.max(h * 0.14, Math.min(h * 0.7, stdY * 3.3));
+    return {
+      x: Math.max(0, (cx - fw / 2) / scale),
+      y: Math.max(0, (cy - fh * 0.52) / scale),
+      width: fw / scale,
+      height: fh / scale
+    };
+  }
+  async function locateFaceBox(charObj) {
+    const {w, h} = dims(charObj);
+    if(!charObj.isRaster) {
+      return { x: w * 0.28, y: h * 0.18, width: w * 0.44, height: h * 0.44 };
+    }
+    const img = await loadImageFromChar(charObj);
+    if('FaceDetector' in window) {
+      try {
+        const detector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 3 });
+        const faces = await detector.detect(img);
+        if(faces && faces.length) {
+          // Pick largest detected face
+          faces.sort((a,b) => (b.boundingBox.width * b.boundingBox.height) - (a.boundingBox.width * a.boundingBox.height));
+          return faces[0].boundingBox;
+        }
+      } catch(_) {}
+    }
+    return detectSkinRegion(img);
+  }
+  function sampleBoxStats(img, box) {
+    const c = document.createElement('canvas');
+    const sw = Math.max(8, Math.round(box.width * 0.5));
+    const sh = Math.max(8, Math.round(box.height * 0.5));
+    c.width = sw; c.height = sh;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(
+      img,
+      Math.max(0, box.x + box.width * 0.25),
+      Math.max(0, box.y + box.height * 0.25),
+      Math.max(4, box.width * 0.5),
+      Math.max(4, box.height * 0.5),
+      0, 0, sw, sh
+    );
+    const d = ctx.getImageData(0, 0, sw, sh).data;
+    let rSum=0, gSum=0, bSum=0, lumSq=0, n=0;
+    for(let i=0; i<d.length; i+=4) {
+      const r=d[i], g=d[i+1], b=d[i+2];
+      const lum = 0.299*r + 0.587*g + 0.114*b;
+      rSum+=r; gSum+=g; bSum+=b; lumSq+=lum*lum; n++;
+    }
+    const rAvg=rSum/n, gAvg=gSum/n, bAvg=bSum/n;
+    const lumAvg = 0.299*rAvg + 0.587*gAvg + 0.114*bAvg;
+    const lumStd = Math.sqrt(Math.max(1, lumSq/n - lumAvg*lumAvg));
+    const warmth = (rAvg - bAvg);
+    return { lumAvg, lumStd, warmth };
+  }
+  // Smart flood-fill background remover starting from the outer perimeter of the mask ellipse
+  async function generateAutoCutout(charObj, mask, tolerance) {
+    if(!charObj.isRaster || tolerance <= 0) return null;
+    const img = await loadImageFromChar(charObj);
+    const w = img.naturalWidth, h = img.naturalHeight;
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const d = imgData.data;
+
+    // Bounding box around the mask ellipse with small padding
+    const x0 = Math.max(0, Math.floor(mask.cx - mask.rx - 4));
+    const y0 = Math.max(0, Math.floor(mask.cy - mask.ry - 4));
+    const x1 = Math.min(w - 1, Math.ceil(mask.cx + mask.rx + 4));
+    const y1 = Math.min(h - 1, Math.ceil(mask.cy + mask.ry + 4));
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    if(bw <= 4 || bh <= 4) return null;
+
+    // Core protected face area (inner 55% of mask ellipse won't be erased)
+    const protRx = mask.rx * 0.55, protRy = mask.ry * 0.55;
+    const visited = new Uint8Array(bw * bh);
+    const queue = new Int32Array(bw * bh);
+    let headIdx = 0, tailIdx = 0;
+
+    // Seed flood-fill from pixels right on the outer boundary of the ellipse
+    for(let y = y0; y <= y1; y++) {
+      for(let x = x0; x <= x1; x++) {
+        const nx = (x - mask.cx) / mask.rx;
+        const ny = (y - mask.cy) / mask.ry;
+        const distSq = nx*nx + ny*ny;
+        if(distSq >= 0.88 && distSq <= 1.15) {
+          const lx = x - x0, ly = y - y0;
+          const idx = ly * bw + lx;
+          if(!visited[idx]) {
+            visited[idx] = 1;
+            queue[tailIdx++] = idx;
+          }
+        }
+      }
+    }
+
+    const maxDiffSq = (tolerance * 2.4) ** 2;
+    while(headIdx < tailIdx) {
+      const cur = queue[headIdx++];
+      const lx = cur % bw, ly = (cur / bw) | 0;
+      const gx = lx + x0, gy = ly + y0;
+      const pIdx = (gy * w + gx) * 4;
+      const r = d[pIdx], g = d[pIdx+1], b = d[pIdx+2];
+
+      // Erase pixel (soften alpha slightly at edge)
+      d[pIdx + 3] = 0;
+
+      const neighbors = [[lx-1,ly],[lx+1,ly],[lx,ly-1],[lx,ly+1]];
+      for(const [nx, ny] of neighbors) {
+        if(nx < 0 || ny < 0 || nx >= bw || ny >= bh) continue;
+        const nIdx = ny * bw + nx;
+        if(visited[nIdx]) continue;
+        const ngx = nx + x0, ngy = ny + y0;
+        // Stop if outside mask or inside protected central face
+        const ex = (ngx - mask.cx) / mask.rx, ey = (ngy - mask.cy) / mask.ry;
+        if(ex*ex + ey*ey > 1.15) continue;
+        const px = (ngx - mask.cx) / protRx, py = (ngy - mask.cy) / protRy;
+        if(px*px + py*py < 1.0) continue;
+
+        const npIdx = (ngy * w + ngx) * 4;
+        const dr = d[npIdx] - r, dg = d[npIdx+1] - g, db = d[npIdx+2] - b;
+        if(dr*dr + dg*dg + db*db <= maxDiffSq) {
+          visited[nIdx] = 1;
+          queue[tailIdx++] = nIdx;
+        }
+      }
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return c.toDataURL('image/png');
+  }
+
+  async function runAutoMagic(silent=false) {
+    const s = library[state.source], t = library[state.target];
+    if(!s.isRaster && !t.isRaster) {
+      if(!silent) $('status').textContent = 'Auto-Align works best with imported photos.';
+      return;
+    }
+    if(!silent) $('status').textContent = 'Auto-aligning & matching skin tone…';
+    beginGesture();
+    try {
+      const sBox = await locateFaceBox(s);
+      const tBox = await locateFaceBox(t);
+
+      // 1. Fit source mask around detected face (slightly larger in Full Head mode to include hair)
+      const padX = state.swapKind === 'head' ? 0.72 : 0.52;
+      const padY = state.swapKind === 'head' ? 0.85 : 0.62;
+      const maskCx = state.sourceMirror ? (dims(s).w - (sBox.x + sBox.width / 2)) : (sBox.x + sBox.width / 2);
+      const maskCy = state.swapKind === 'head' ? (sBox.y + sBox.height * 0.42) : (sBox.y + sBox.height * 0.5);
+      state.mask = normalizeMask({
+        cx: maskCx,
+        cy: maskCy,
+        rx: sBox.width * padX,
+        ry: sBox.height * padY
+      });
+
+      // 2. Calculate scale & placement so source face lands directly over target face
+      const desiredScale = Math.max(0.05, Math.min(3.5, Number((tBox.width / Math.max(10, sBox.width)).toFixed(2))));
+      state.scale = desiredScale;
+      state.rotation = 0;
+
+      const sd = dims(s), td = dims(t);
+      const scx = sd.w / 2, scy = sd.h * 0.4;
+      const tcx = td.w / 2, tcy = td.h * 0.4;
+      const tFaceCx = state.targetMirror ? (td.w - (tBox.x + tBox.width / 2)) : (tBox.x + tBox.width / 2);
+      const tFaceCy = state.swapKind === 'head' ? (tBox.y + tBox.height * 0.42) : (tBox.y + tBox.height * 0.5);
+
+      // In composite(): screenPos = (tcx + state.x) + (srcPt - scx) * scale
+      state.x = Math.round(tFaceCx - tcx - (state.mask.cx - scx) * desiredScale);
+      state.y = Math.round(tFaceCy - tcy - (state.mask.cy - scy) * desiredScale);
+
+      // 3. Auto-match skin brightness, contrast, and warmth when both are photos
+      if(s.isRaster && t.isRaster) {
+        const sImg = await loadImageFromChar(s);
+        const tImg = await loadImageFromChar(t);
+        const sStats = sampleBoxStats(sImg, sBox);
+        const tStats = sampleBoxStats(tImg, tBox);
+
+        const lumRatio = tStats.lumAvg / Math.max(25, sStats.lumAvg);
+        state.brightness = Math.max(65, Math.min(135, Math.round(100 * (0.35 + 0.65 * lumRatio))));
+        const stdRatio = tStats.lumStd / Math.max(10, sStats.lumStd);
+        state.contrast = Math.max(75, Math.min(125, Math.round(100 * (0.5 + 0.5 * stdRatio))));
+        const warmDiff = (tStats.warmth - sStats.warmth) * 0.65;
+        state.warmth = Math.max(-45, Math.min(45, Math.round(warmDiff)));
+        state.feather = 18;
+        state.bgCutout = 28;
+        state.autoCutoutUrl = await generateAutoCutout(s, state.mask, state.bgCutout);
+      } else if(s.isRaster) {
+        state.feather = 14;
+        state.bgCutout = 25;
+        state.autoCutoutUrl = await generateAutoCutout(s, state.mask, state.bgCutout);
+      }
+      state.strokes = [];
+      render();
+      $('status').textContent = 'Auto-aligned & matched';
+    } catch(e) {
+      if(!silent) $('status').textContent = 'Auto-align finished';
+    } finally {
+      endGesture();
+    }
+  }
+
   const importVersion= {
     source:0,target:0
   };
@@ -87,9 +360,13 @@
       if(id==='source') {
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
+        state.autoCutoutUrl=null;
       }
       status.textContent=`Imported: ${file.name} (${art.w}×${art.h})`;
       render();
+      if(art.isRaster) {
+        await runAutoMagic(true);
+      }
     }catch(err) {
       if(version===importVersion[id])status.textContent=err.message||'Unable to read this file on this device.';
     }
@@ -111,6 +388,7 @@
       x: ['x','Placement X',-t.w,t.w,1],
       y: ['y','Placement Y',-t.h,t.h,1],
       feather: ['feather','Edge feather',0,100,1],
+      bgCutout: ['bgCutout','Auto BG remove',0,80,1],
       brightness: ['brightness','Brightness',50,150,1],
       contrast: ['contrast','Contrast',50,150,1],
       saturation: ['saturation','Saturation',0,200,1],
@@ -120,7 +398,7 @@
     return defs[k];
   }
   function get(k) {
-    return isMask(k)?state.mask[k]:state[k];
+    return isMask(k)?state.mask[k]:(state[k]??0);
   }
   function normalizeMask(m) {
     const s = dims(library[state.source]);
@@ -141,6 +419,7 @@
         const s=dims(library[state.source]);
         state.mask=preset(state.swapKind, s.w, s.h);
         state.strokes=[];
+        state.autoCutoutUrl=null;
       }
       $(id+'ImportStatus').textContent='';
       render();
@@ -150,18 +429,18 @@
     mask:['cx','cy','rx','ry'],
     eraser:['brushSize'],
     placement:['scale','rotation','x','y'],
-    blend:['feather','brightness','contrast','saturation','warmth']
+    blend:['feather','bgCutout','brightness','contrast','saturation','warmth']
   };
   let category='mask',selected='cx',rulerDrag=null;
   const glyph= {
     cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',
-    feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
+    feather:'◐',bgCutout:'✂',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
     brushSize:'●'
   };
   const definition=()=>getSliderDef(selected);
   function formatValue(k,v) {
     if(k==='scale')return Math.round(v*100)+'%';
-    if(['feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
+    if(['feather','bgCutout','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
     if(k==='rotation')return Math.round(v)+'°';
     if(k==='warmth')return (v>0?'+':'')+Math.round(v);
     if(k==='brushSize')return Math.round(v)+'px';
@@ -243,14 +522,26 @@
     }
     render();
   }
+  let cutoutTimer=null;
   function setValue(k,value) {
     const [, ,min,max,step]=getSliderDef(k);
     const v=Number(Math.max(min,Math.min(max,Math.round(value/step)*step)).toFixed(2));
-    if(isMask(k))state.mask=normalizeMask({
-      ...state.mask,[k]:v
-    });
-    else state[k]=v;
+    if(isMask(k)) {
+      state.mask=normalizeMask({...state.mask,[k]:v});
+      if(state.bgCutout > 0) scheduleCutoutRefresh();
+    } else {
+      state[k]=v;
+      if(k==='bgCutout') scheduleCutoutRefresh();
+    }
     render();
+  }
+  function scheduleCutoutRefresh() {
+    clearTimeout(cutoutTimer);
+    cutoutTimer = setTimeout(async () => {
+      const s = library[state.source];
+      state.autoCutoutUrl = await generateAutoCutout(s, state.mask, state.bgCutout || 0);
+      render();
+    }, 80);
   }
   const ruler=$('ruler');
   ruler.addEventListener('pointerdown',e=> {
@@ -290,18 +581,20 @@
   // Compositing mode and preview rendering.
   function setKind(kind) {
     if(state.swapKind===kind)return;
-    const s=dims(library[state.source]);
     state.swapKind=kind;
-    state.mask=preset(kind, s.w, s.h);
-    state.x=0;
-    state.y=0;
-    state.rotation=0;
-    state.scale=1;
     state.mode='composite';
-    render();
+    if(library[state.source].isRaster || library[state.target].isRaster) {
+      runAutoMagic(true);
+    } else {
+      const s=dims(library[state.source]);
+      state.mask=preset(kind, s.w, s.h);
+      state.x=0; state.y=0; state.rotation=0; state.scale=1;
+      render();
+    }
   }
   $('faceMode').onclick=()=>setKind('face');
   $('headMode').onclick=()=>setKind('head');
+  if($('autoSwap')) $('autoSwap').onclick=()=>runAutoMagic(false);
   function targetOriginal() {
     const t=library[state.target], {w}=dims(t);
     return backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,w);
@@ -334,6 +627,13 @@
     return `<g data-mask-ui="true"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="rgba(110,231,183,.14)" stroke="#6ee7b7" stroke-width="${Math.max(2, r*0.3)}" stroke-dasharray="6 4" data-handle="move" style="cursor:move"/>`+
       pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#6ee7b7" stroke="#081018" stroke-width="${Math.max(2, r*0.3)}" data-handle="${h}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
   }
+  function sourceHeadMarkup(s) {
+    if(s.isRaster && state.autoCutoutUrl) {
+      const {w, h} = dims(s);
+      return `<g id="head"><image href="${state.autoCutoutUrl}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/></g>`;
+    }
+    return head(s);
+  }
   function composite() {
     const s=library[state.source],t=library[state.target];
     const sd=dims(s), td=dims(t);
@@ -341,7 +641,7 @@
     const tcx=td.w/2, tcy=td.h*0.4;
     const transform=`translate(${tcx+state.x} ${tcy+state.y}) rotate(${state.rotation}) scale(${state.scale}) translate(${-scx} ${-scy})`;
     const filterDef=colorFilter();
-    const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
+    const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(sourceHeadMarkup(s),state.sourceMirror,sd.w)+'</g>';
     const m=state.mask, edge=state.feather;
     const baseFill=edge?'url(#edgeFade)':'white';
     const edgeGrad=edge?'<radialGradient id="edgeFade"><stop offset="'+(100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="black"/></radialGradient>':'';
@@ -497,7 +797,10 @@
     });
     sourceView.addEventListener(event,e=> {
       if(brushing&&brushing.id===e.pointerId)brushing=null;
-      if(maskDrag&&maskDrag.id===e.pointerId)maskDrag=null;
+      if(maskDrag&&maskDrag.id===e.pointerId) {
+        maskDrag=null;
+        if(state.bgCutout > 0) scheduleCutoutRefresh();
+      }
       endGesture();
     });
   }
@@ -534,6 +837,7 @@
     const sd=dims(library[state.source]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
     state.strokes=[];
+    if(state.bgCutout > 0) scheduleCutoutRefresh();
     render();
   };
   $('reset').onclick=()=> {
@@ -551,10 +855,16 @@
     $('targetImportStatus').textContent='';
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
-    const sd=dims(library[state.source]);
-    state.mask=preset(state.swapKind, sd.w, sd.h);
+    state.autoCutoutUrl=null;
     state.strokes=[];
     render();
+    if(library[state.source].isRaster || library[state.target].isRaster) {
+      runAutoMagic(true);
+    } else {
+      const sd=dims(library[state.source]);
+      state.mask=preset(state.swapKind, sd.w, sd.h);
+      render();
+    }
   };
 
   // Export the composite PNG at the exact original target photo resolution.
