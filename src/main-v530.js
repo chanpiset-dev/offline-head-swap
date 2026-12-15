@@ -3,13 +3,15 @@
 
   // Application state and defaults.
   const $=id=>document.getElementById(id), A=window.Artwork,M=window.MaskEditor,V=window.VectorImport;
-  const preset=kind=>kind==='face'? {
-    cx:160,cy:171,rx:59,ry:55
-  }: {
-    cx:160,cy:143,rx:115,ry:120
+  const preset=(kind, w=320, h=360)=>{
+    const cx = Math.round(w / 2);
+    if(kind==='face') {
+      return { cx, cy: Math.round(h * 0.475), rx: Math.round(w * 0.185), ry: Math.round(h * 0.153) };
+    }
+    return { cx, cy: Math.round(h * 0.4), rx: Math.round(w * 0.36), ry: Math.round(h * 0.333) };
   };
   const initial=()=>({
-    source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head'),feather:0,
+    source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head',320,360),feather:0,
     brightness:100,contrast:100,saturation:100,warmth:0,
     brushMode:'erase',brushSize:18,strokes:[],
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
@@ -48,10 +50,15 @@
 
   // Character library and drawing helpers.
   const library=A.characters.map(c=>({
-    ...c,custom:false
+    ...c,custom:false,w:320,h:360
   }));
+  const dims=c=>({ w: c.w || 320, h: c.h || 360 });
+  const flipItem=(markup, mirror, w)=>mirror ? `<g transform="translate(${w} 0) scale(-1 1)">${markup}</g>` : markup;
   const head=c=>c.custom?c.head:A.head(c), body=c=>c.custom?c.body:A.body(c);
-  const backdrop=c=>c.custom?'<rect width="320" height="360" fill="#28384b"/>':A.backdrop(c);
+  const backdrop=c=>{
+    const {w,h}=dims(c);
+    return c.custom?`<rect width="${w}" height="${h}" fill="#28384b"/>`:A.backdrop(c);
+  };
   function addOptions(index) {
     for(const id of ['source','target'])$(id).add(new Option(library[index].name,index));
   }
@@ -69,7 +76,7 @@
       if(!isSvg && !isRaster) {
         throw Error('Please choose a .svg, .png, .jpg, or .webp file.');
       }
-      const art = isSvg ? V.read(await file.text()) : await V.readImage(file);
+      const art = isSvg ? { ...V.read(await file.text()), w: 320, h: 360 } : await V.readImage(file);
       if(version!==importVersion[id])return;
       const idx=library.push({
         ...art,name:file.name,custom:true
@@ -78,36 +85,50 @@
       state[id]=idx;
       state[id+'Mirror']=false;
       if(id==='source') {
-        state.mask=preset(state.swapKind);
+        state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
       }
-      status.textContent='Imported: '+file.name;
+      status.textContent=`Imported: ${file.name} (${art.w}×${art.h})`;
       render();
     }catch(err) {
       if(version===importVersion[id])status.textContent=err.message||'Unable to read this file on this device.';
     }
   };
 
-  // Editing control definitions.
-  const sliderDefs=[
-    ['cx','Mask X',0,320,1],
-    ['cy','Mask Y',0,360,1],
-    ['rx','Mask width',12,170,1],
-    ['ry','Mask height',12,180,1],
-    ['scale','Head scale',0.01,3,0.01],
-    ['rotation','Rotation',-180,180,1],
-    ['x','Placement X',-320,320,1],
-    ['y','Placement Y',-360,360,1],
-    ['feather','Edge feather',0,100,1],
-    ['brightness','Brightness',50,150,1],
-    ['contrast','Contrast',50,150,1],
-    ['saturation','Saturation',0,200,1],
-    ['warmth','Warmth',-50,50,1],
-    ['brushSize','Brush size',2,60,1]
-  ];
+  // Editing control definitions (dynamic bounds adapt to source/target image dimensions).
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
+  function getSliderDef(k) {
+    const s = dims(library[state.source]);
+    const t = dims(library[state.target]);
+    const maxDim = Math.max(s.w, s.h, t.w, t.h);
+    const defs = {
+      cx: ['cx','Mask X',0,s.w,1],
+      cy: ['cy','Mask Y',0,s.h,1],
+      rx: ['rx','Mask width',12,Math.round(s.w*0.6),1],
+      ry: ['ry','Mask height',12,Math.round(s.h*0.6),1],
+      scale: ['scale','Head scale',0.01,4,0.01],
+      rotation: ['rotation','Rotation',-180,180,1],
+      x: ['x','Placement X',-t.w,t.w,1],
+      y: ['y','Placement Y',-t.h,t.h,1],
+      feather: ['feather','Edge feather',0,100,1],
+      brightness: ['brightness','Brightness',50,150,1],
+      contrast: ['contrast','Contrast',50,150,1],
+      saturation: ['saturation','Saturation',0,200,1],
+      warmth: ['warmth','Warmth',-50,50,1],
+      brushSize: ['brushSize','Brush size',2,Math.max(60, Math.round(maxDim*0.12)),1]
+    };
+    return defs[k];
+  }
   function get(k) {
     return isMask(k)?state.mask[k]:state[k];
+  }
+  function normalizeMask(m) {
+    const s = dims(library[state.source]);
+    const rx = Math.max(12, Math.min(Math.round(s.w * 0.6), Math.round(m.rx)));
+    const ry = Math.max(12, Math.min(Math.round(s.h * 0.6), Math.round(m.ry)));
+    const cx = Math.max(0, Math.min(s.w, Math.round(m.cx)));
+    const cy = Math.max(0, Math.min(s.h, Math.round(m.cy)));
+    return { cx, cy, rx, ry };
   }
 
   // Build controls and connect UI events.
@@ -116,7 +137,11 @@
     $(id).onchange=()=> {
       ++importVersion[id];
       state[id]=Number($(id).value);
-      if(id==='source')state.strokes=[];
+      if(id==='source') {
+        const s=dims(library[state.source]);
+        state.mask=preset(state.swapKind, s.w, s.h);
+        state.strokes=[];
+      }
       $(id+'ImportStatus').textContent='';
       render();
     };
@@ -133,7 +158,7 @@
     feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
     brushSize:'●'
   };
-  const definition=()=>sliderDefs.find(d=>d[0]===selected);
+  const definition=()=>getSliderDef(selected);
   function formatValue(k,v) {
     if(k==='scale')return Math.round(v*100)+'%';
     if(['feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
@@ -205,7 +230,7 @@
       icon.className='tool-symbol';
       icon.textContent=glyph[key];
       icon.setAttribute('aria-hidden','true');
-      b.append(icon,document.createTextNode(sliderDefs.find(d=>d[0]===key)[1]));
+      b.append(icon,document.createTextNode(getSliderDef(key)[1]));
       b.onclick=()=> {
         selected=key;
         updateRuler();
@@ -219,9 +244,9 @@
     render();
   }
   function setValue(k,value) {
-    const [, ,min,max,step]=sliderDefs.find(d=>d[0]===k);
+    const [, ,min,max,step]=getSliderDef(k);
     const v=Number(Math.max(min,Math.min(max,Math.round(value/step)*step)).toFixed(2));
-    if(isMask(k))state.mask=M.normalize({
+    if(isMask(k))state.mask=normalizeMask({
       ...state.mask,[k]:v
     });
     else state[k]=v;
@@ -239,7 +264,7 @@
   });
   ruler.addEventListener('pointermove',e=> {
     if(!rulerDrag||rulerDrag.id!==e.pointerId)return;
-    const step=sliderDefs.find(d=>d[0]===rulerDrag.k)[4];
+    const step=getSliderDef(rulerDrag.k)[4];
     setValue(rulerDrag.k,rulerDrag.value+(rulerDrag.x-e.clientX)/5*step);
   });
   for(const event of ['pointerup','pointercancel','lostpointercapture'])ruler.addEventListener(event,e=> {
@@ -265,8 +290,9 @@
   // Compositing mode and preview rendering.
   function setKind(kind) {
     if(state.swapKind===kind)return;
+    const s=dims(library[state.source]);
     state.swapKind=kind;
-    state.mask=preset(kind);
+    state.mask=preset(kind, s.w, s.h);
     state.x=0;
     state.y=0;
     state.rotation=0;
@@ -277,8 +303,8 @@
   $('faceMode').onclick=()=>setKind('face');
   $('headMode').onclick=()=>setKind('head');
   function targetOriginal() {
-    const t=library[state.target];
-    return backdrop(t)+A.flip(body(t)+head(t),state.targetMirror);
+    const t=library[state.target], {w}=dims(t);
+    return backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,w);
   }
   function colorFilter() {
     const b=(state.brightness??100)/100, c=(state.contrast??100)/100, sat=(state.saturation??100)/100, w=(state.warmth??0)/100;
@@ -302,21 +328,31 @@
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join('');
   }
+  function maskOverlayMarkup(m) {
+    const pts=[['n',m.cx,m.cy-m.ry],['e',m.cx+m.rx,m.cy],['s',m.cx,m.cy+m.ry],['w',m.cx-m.rx,m.cy]];
+    const r = Math.max(6, Math.round(Math.min(dims(library[state.source]).w, dims(library[state.source]).h) * 0.02));
+    return `<g data-mask-ui="true"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="rgba(110,231,183,.14)" stroke="#6ee7b7" stroke-width="${Math.max(2, r*0.3)}" stroke-dasharray="6 4" data-handle="move" style="cursor:move"/>`+
+      pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#6ee7b7" stroke="#081018" stroke-width="${Math.max(2, r*0.3)}" data-handle="${h}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
+  }
   function composite() {
     const s=library[state.source],t=library[state.target];
-    const transform='translate('+(160+state.x)+' '+(143+state.y)+') rotate('+state.rotation+') scale('+state.scale+') translate(-160 -143)';
+    const sd=dims(s), td=dims(t);
+    const scx=sd.w/2, scy=sd.h*0.4;
+    const tcx=td.w/2, tcy=td.h*0.4;
+    const transform=`translate(${tcx+state.x} ${tcy+state.y}) rotate(${state.rotation}) scale(${state.scale}) translate(${-scx} ${-scy})`;
     const filterDef=colorFilter();
-    const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+A.flip(head(s),state.sourceMirror)+'</g>';
+    const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
     const m=state.mask, edge=state.feather;
     const baseFill=edge?'url(#edgeFade)':'white';
     const edgeGrad=edge?'<radialGradient id="edgeFade"><stop offset="'+(100-edge)+'%" stop-color="white"/><stop offset="100%" stop-color="black"/></radialGradient>':'';
+    const mw=sd.w*3, mh=sd.h*3;
     const defs='<defs>'+filterDef+edgeGrad+
-      '<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="-340" y="-360" width="1000" height="1080">'+
-      '<rect x="-340" y="-360" width="1000" height="1080" fill="black"/>'+
+      `<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}">`+
+      `<rect x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}" fill="black"/>`+
       '<g fill="'+baseFill+'">'+M.ellipse(m)+'</g>'+strokePaths(false)+
       '</mask></defs>';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
-    return backdrop(t)+A.flip(body(t)+(keepTargetHead?head(t):''),state.targetMirror)+defs+'<g transform="'+
+    return backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w)+defs+'<g transform="'+
     transform+'" data-placement="true"><g mask="url(#cutoutMask)">'+sourceLayer+
     '</g></g>';
   }
@@ -330,16 +366,21 @@
     last=now;
     $('illUndo').disabled=!past.length;
     $('illRedo').disabled=!future.length;
-    const s=library[state.source];
+    const s=library[state.source], t=library[state.target];
+    const sd=dims(s), td=dims(t);
     $('source').value=state.source;
     $('target').value=state.target;
+    $('sourceView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
+    $('targetView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
+    $('resultView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     const showHandles = state.overlay && category !== 'eraser';
-    const sourceOverlay = state.overlay ? (strokePaths(true) + (showHandles ? M.overlay(state.mask) : '')) : '';
-    $('sourceView').innerHTML=backdrop(s)+A.flip(body(s)+head(s),state.sourceMirror)+sourceOverlay;
+    const sourceOverlay = state.overlay ? (strokePaths(true) + (showHandles ? maskOverlayMarkup(state.mask) : '')) : '';
+    $('sourceView').innerHTML=backdrop(s)+flipItem(body(s)+head(s),state.sourceMirror,sd.w)+sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
     $('targetView').innerHTML=targetOriginal();
-    $('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?'<rect width="320" height="360" fill="#101010"/><g fill="#fff">'+
+    $('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
     M.ellipse(state.mask)+'</g>'+strokePaths(false):composite();
+    if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
     $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
     $('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
@@ -351,9 +392,9 @@
     updateRuler();
   }
 
-  // Pointer interaction (Mask handles + Freehand Eraser brush on BOTH Source and Result).
+  // Pointer interaction (Dynamic Mask handles + Freehand Eraser brush on BOTH Source and Result).
   const sourceView=$('sourceView'), resultView=$('resultView');
-  let brushing=null;
+  let brushing=null, maskDrag=null;
   function svgPoint(svgEl,e) {
     const p=svgEl.createSVGPoint();
     p.x=e.clientX;
@@ -362,12 +403,15 @@
   }
   function resultToSourcePoint(e) {
     const p=svgPoint(resultView,e);
-    const dx=p.x-(160+state.x), dy=p.y-(143+state.y);
+    const sd=dims(library[state.source]), td=dims(library[state.target]);
+    const scx=sd.w/2, scy=sd.h*0.4;
+    const tcx=td.w/2, tcy=td.h*0.4;
+    const dx=p.x-(tcx+state.x), dy=p.y-(tcy+state.y);
     const rad=-state.rotation*Math.PI/180;
     const cos=Math.cos(rad), sin=Math.sin(rad);
     const rx=(dx*cos-dy*sin)/state.scale;
     const ry=(dx*sin+dy*cos)/state.scale;
-    return {x:rx+160, y:ry+143};
+    return {x:rx+scx, y:ry+scy};
   }
   function startBrush(targetSvg, pointFn, scaleFactor, e) {
     beginGesture();
@@ -385,20 +429,37 @@
       startBrush(sourceView, ev=>svgPoint(sourceView,ev), 1, e);
       return;
     }
-    if(e.target.getAttribute('data-handle'))beginGesture();
+    const handle=e.target.getAttribute('data-handle');
+    if(handle&&e.button===0) {
+      beginGesture();
+      const p=svgPoint(sourceView,e);
+      maskDrag={id:e.pointerId,handle,x:p.x,y:p.y,orig:{...state.mask}};
+      sourceView.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    }
   },true);
   sourceView.addEventListener('pointermove',e=> {
-    if(!brushing||brushing.id!==e.pointerId||brushing.svg!==sourceView)return;
-    const p=brushing.pointFn(e);
-    brushing.stroke.pts.push([p.x,p.y]);
-    e.stopImmediatePropagation();
-    render();
+    if(brushing&&brushing.id===e.pointerId&&brushing.svg===sourceView) {
+      const p=brushing.pointFn(e);
+      brushing.stroke.pts.push([p.x,p.y]);
+      e.stopImmediatePropagation();
+      render();
+      return;
+    }
+    if(maskDrag&&maskDrag.id===e.pointerId) {
+      const p=svgPoint(sourceView,e);
+      const dx=p.x-maskDrag.x, dy=p.y-maskDrag.y, o=maskDrag.orig;
+      const next={...o};
+      if(maskDrag.handle==='move'){next.cx=o.cx+dx;next.cy=o.cy+dy;}
+      if(maskDrag.handle==='e')next.rx=Math.abs(o.rx+dx);
+      if(maskDrag.handle==='w')next.rx=Math.abs(o.rx-dx);
+      if(maskDrag.handle==='s')next.ry=Math.abs(o.ry+dy);
+      if(maskDrag.handle==='n')next.ry=Math.abs(o.ry-dy);
+      state.mask=normalizeMask(next);
+      render();
+    }
   },true);
-  M.bind(sourceView,()=>state.mask,m=> {
-    if(brushing||category==='eraser')return;
-    state.mask=m;
-    render();
-  });
+
   let placement=null;
   resultView.addEventListener('pointerdown',e=> {
     if(category==='eraser'&&state.mode==='composite'&&e.button===0) {
@@ -423,9 +484,9 @@
       return;
     }
     if(!placement||placement.id!==e.pointerId)return;
-    const p=svgPoint(resultView,e);
-    state.x=Math.max(-320,Math.min(320,Math.round(placement.ox+p.x-placement.x)));
-    state.y=Math.max(-360,Math.min(360,Math.round(placement.oy+p.y-placement.y)));
+    const p=svgPoint(resultView,e), td=dims(library[state.target]);
+    state.x=Math.max(-td.w,Math.min(td.w,Math.round(placement.ox+p.x-placement.x)));
+    state.y=Math.max(-td.h,Math.min(td.h,Math.round(placement.oy+p.y-placement.y)));
     render();
   },true);
   for(const event of ['pointerup','pointercancel','lostpointercapture']) {
@@ -436,6 +497,7 @@
     });
     sourceView.addEventListener(event,e=> {
       if(brushing&&brushing.id===e.pointerId)brushing=null;
+      if(maskDrag&&maskDrag.id===e.pointerId)maskDrag=null;
       endGesture();
     });
   }
@@ -446,9 +508,10 @@
   $('illUndo').onclick=()=>undoState(past,future);
   $('illRedo').onclick=()=>undoState(future,past);
   $('mirrorSource').onclick=()=> {
+    const sd=dims(library[state.source]);
     state.sourceMirror=!state.sourceMirror;
-    state.mask.cx=320-state.mask.cx;
-    if(state.strokes)state.strokes=state.strokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[320-x,y])}));
+    state.mask.cx=sd.w-state.mask.cx;
+    if(state.strokes)state.strokes=state.strokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[sd.w-x,y])}));
     render();
   };
   $('mirrorTarget').onclick=()=> {
@@ -468,7 +531,8 @@
     render();
   };
   $('resetMask').onclick=()=> {
-    state.mask=preset(state.swapKind);
+    const sd=dims(library[state.source]);
+    state.mask=preset(state.swapKind, sd.w, sd.h);
     state.strokes=[];
     render();
   };
@@ -487,19 +551,24 @@
     $('targetImportStatus').textContent='';
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
-    state.mask=preset(state.swapKind);
+    const sd=dims(library[state.source]);
+    state.mask=preset(state.swapKind, sd.w, sd.h);
     state.strokes=[];
     render();
   };
 
-  // Export the labeled illustration as PNG.
+  // Export the composite PNG at the exact original target photo resolution.
   $('save').onclick=async()=> {
     if($('save').disabled)return;
     $('save').disabled=true;
     $('status').textContent='Exporting PNG…';
-    const label='<rect x="0" y="338" width="320" height="22" fill="#111827" opacity=".9"/><text x="160" y="353" text-anchor="middle" font-size="10" font-family="sans-serif" fill="white">ILLUSTRATED CHARACTER COMPOSITE</text>';
-    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="640" height="720" viewBox="0 0 320 360">'+composite()+label+
-    '</svg>';
+    const td=dims(library[state.target]);
+    const outW = library[state.target].isRaster ? td.w : td.w * 2;
+    const outH = library[state.target].isRaster ? td.h : td.h * 2;
+    const barH = Math.max(22, Math.round(td.h * 0.06));
+    const fontSize = Math.max(10, Math.round(td.h * 0.028));
+    const label=`<rect x="0" y="${td.h-barH}" width="${td.w}" height="${barH}" fill="#111827" opacity=".9"/><text x="${td.w/2}" y="${td.h-Math.round(barH*0.32)}" text-anchor="middle" font-size="${fontSize}" font-family="sans-serif" fill="white">ILLUSTRATED CHARACTER COMPOSITE</text>`;
+    const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${td.w} ${td.h}">`+composite()+label+`</svg>`;
     const url=URL.createObjectURL(new Blob([svg], {
       type:'image/svg+xml'
     }));
@@ -508,9 +577,9 @@
       im.src=url;
       await im.decode();
       const c=document.createElement('canvas');
-      c.width=640;
-      c.height=720;
-      c.getContext('2d').drawImage(im,0,0);
+      c.width=outW;
+      c.height=outH;
+      c.getContext('2d').drawImage(im,0,0,outW,outH);
       const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
       if(!blob)throw new Error('Export failed');
       const png=URL.createObjectURL(blob),a=document.createElement('a');
@@ -518,7 +587,7 @@
       a.download=state.swapKind==='face'?'illustrated-face-composite.png':'illustrated-head-composite.png';
       a.click();
       setTimeout(()=>URL.revokeObjectURL(png),1000);
-      $('status').textContent='PNG exported';
+      $('status').textContent=`PNG exported (${outW}×${outH})`;
     }catch(e) {
       $('status').textContent=e.message;
     }finally {
