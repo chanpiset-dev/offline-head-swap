@@ -12,7 +12,7 @@
  const sliderDefs=[['cx','Mask X',0,320,1],['cy','Mask Y',0,360,1],['rx','Mask width',12,170,1],['ry','Mask height',12,180,1],['scale','Head scale',0.5,1.6,0.01],['rotation','Rotation',-45,45,1],['x','Placement X',-100,100,1],['y','Placement Y',-100,100,1]];
  const isMask=k=>['cx','cy','rx','ry'].includes(k);
  function get(k){return isMask(k)?state.mask[k]:state[k];}
- for(const id of ['source','target']){A.characters.forEach((c,i)=>$(id).add(new Option(c.name,i)));$(id).onchange=()=>{state[id]=Number($(id).value);render();};}
+ for(const id of ['source','target']){A.characters.forEach((c,i)=>$(id).add(new Option(c.name,i)));$(id).onchange=()=>{++importVersion[id];state[id]=Number($(id).value);$(id+'ImportStatus').textContent='';render();};}
  for(const [k,label,min,max,step] of sliderDefs){const box=document.createElement('div');box.innerHTML='<label for="s-'+k+'">'+label+' <output id="o-'+k+'"></output></label><input type="range" id="s-'+k+'" min="'+min+'" max="'+max+'" step="'+step+'">';$('sliders').append(box);$('s-'+k).oninput=e=>{const v=Number(e.target.value);if(isMask(k))state.mask=M.normalize({...state.mask,[k]:v});else state[k]=v;render();};}
  function targetOriginal(){const t=library[state.target];return backdrop(t)+A.flip(body(t)+head(t),state.targetMirror);}
  function composite(){
@@ -37,11 +37,12 @@
  $('mode').onchange=e=>{state.mode=e.target.value;render();};
  $('resetMask').onclick=()=>{state.mask=M.initial();render();};
  $('reset').onclick=()=>{++importVersion.source;++importVersion.target;state=initial();$('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';render();};
- $('swap').onclick=()=>{[state.source,state.target]=[state.target,state.source];[state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];state.mask=M.initial();render();};
+ $('swap').onclick=()=>{++importVersion.source;++importVersion.target;$('sourceImportStatus').textContent='';$('targetImportStatus').textContent='';[state.source,state.target]=[state.target,state.source];[state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];state.mask=M.initial();render();};
  $('save').onclick=async()=>{
+  if($('save').disabled)return;$('save').disabled=true;$('status').textContent='Exporting PNG…';
   const label='<rect x="0" y="338" width="320" height="22" fill="#111827" opacity=".9"/><text x="160" y="353" text-anchor="middle" font-size="10" font-family="sans-serif" fill="white">ILLUSTRATED CHARACTER COMPOSITE</text>';
   const svg='<svg xmlns="http://www.w3.org/2000/svg" width="640" height="720" viewBox="0 0 320 360">'+composite()+label+'</svg>';
-  const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));try{const im=new Image();im.src=url;await im.decode();const c=document.createElement('canvas');c.width=640;c.height=720;c.getContext('2d').drawImage(im,0,0);const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)throw new Error('Export failed');const png=URL.createObjectURL(blob),a=document.createElement('a');a.href=png;a.download='character-composite.png';a.click();setTimeout(()=>URL.revokeObjectURL(png),1000);$('status').textContent='PNG exported';}catch(e){$('status').textContent=e.message;}finally{URL.revokeObjectURL(url);}
+  const url=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));try{const im=new Image();im.src=url;await im.decode();const c=document.createElement('canvas');c.width=640;c.height=720;c.getContext('2d').drawImage(im,0,0);const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)throw new Error('Export failed');const png=URL.createObjectURL(blob),a=document.createElement('a');a.href=png;a.download='character-composite.png';a.click();setTimeout(()=>URL.revokeObjectURL(png),1000);$('status').textContent='PNG exported';}catch(e){$('status').textContent=e.message;}finally{URL.revokeObjectURL(url);$('save').disabled=false;}
  };
  render();
 })();

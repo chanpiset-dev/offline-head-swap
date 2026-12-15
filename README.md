@@ -1,10 +1,10 @@
-# HEAD / LAB 4
+# HEAD / LAB 4.1
 
-An offline, AI-free fictional character illustration editor. Four original built-in vector characters and custom SVG character imports; no photo uploads, external libraries, network requests, model weights or API keys.
+An offline, AI-free fictional character illustration editor. Four original built-in vector characters and custom SVG character imports; no photo uploads, external libraries, external runtime requests, model weights or API keys.
 
 ## Run
 
-Open index.html in a modern browser, or serve the repository as a static website.
+Open index.html in a modern browser, or serve the repository as a static website. Once loaded, editing needs no connection. The hosted site is not a service-worker-enabled offline installable app.
 
 ## Workflow
 
@@ -31,3 +31,12 @@ Download assets/character-template.svg. Use a 320 × 360 viewBox and two top-lev
 - tests/mask.test.cjs — geometry checks, run with node --test
 
 This is an illustration editor, not a photographic identity swap application.
+
+## Phase 4.1 QA
+
+- Existing Node geometry tests: 3 passed.
+- Local Chromium smoke test using retrieved application source with inline test harness: both SVG imports, invalid-file rejection, independent mirrors, mask dragging, all four resize handles, overlay toggle, preview modes, cleanup toggle, character swap/reset and 640 × 720 PNG download passed.
+- No page errors or external HTTP requests during this local test.
+- Viewport widths 320, 390, 768 and 1440 px: no horizontal document overflow; desktop preview tops aligned after CSS fix.
+- Pending import results cannot replace a later dropdown selection or swap; stale import messages are cleared. Export is temporarily disabled during PNG generation.
+- Physical-device touch gestures, other browser engines and hosted deployment remain separate checks.
