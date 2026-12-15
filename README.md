@@ -78,3 +78,7 @@ The root index.html now opens the Photos workspace by default, with native JPG/J
 ## Phase 5.2 — Three-panel photo workspace
 
 The default Photos workspace now shows the original Photo 1 and Photo 2 alongside a dedicated Result panel displaying only the selected photo, with Original/Edited comparison. Existing independent adjustment settings and PNG export are preserved. Both uploads support JPG, PNG and WebP, plus supported HEIC/HEIF; no fixed file-byte cap. Illustrated character compositing is unchanged. This layout borrows the three-panel workflow from the supplied reference, not its photographic identity-transfer algorithm.
+
+## Phase 5.3 — Character studio only
+
+The general photo editing workspace and navigation tabs have been removed from the active application. The root page opens directly to the three-panel Source / Target / Result fictional character studio. Legacy photo.html links redirect to the root. Historical photo editor source is retained for recovery, but is not loaded by the current interface. SVG import validation, mask and placement controls, preview and labeled export remain unchanged. Ordinary raster photo identity transfer is not supported.
