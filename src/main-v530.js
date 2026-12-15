@@ -88,6 +88,10 @@
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
       }
+      const sdNow = dims(library[state.source]), tdNow = dims(library[state.target]);
+      state.scale = Number(Math.max(0.05, Math.min(3, tdNow.w / sdNow.w)).toFixed(2));
+      state.x = 0;
+      state.y = 0;
       // Enable smooth automatic boundary fade when working with photos
       if((library[state.source].isRaster || library[state.target].isRaster) && state.feather === 0) {
         state.feather = 25;
