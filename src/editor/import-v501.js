@@ -47,7 +47,32 @@ window.VectorImport = (() => {
       head:serial.serializeToString(groups.head),body:serial.serializeToString(groups.body)
     };
   }
+
+  // Convert PNG, JPEG, or WebP files into SVG image layers scaled to 320x360.
+  function readImage(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        const img = new Image();
+        img.onload = () => {
+          const tag = `<image href="${dataUrl}" width="320" height="360" preserveAspectRatio="xMidYMid slice"/>`;
+          resolve({
+            head: `<g id="head">${tag}</g>`,
+            body: `<g id="body">${tag}</g>`,
+            isRaster: true
+          });
+        };
+        img.onerror = () => reject(Error('Unable to decode image file.'));
+        img.src = dataUrl;
+      };
+      reader.onerror = () => reject(Error('Unable to read image file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
   return {
-    read
+    read,
+    readImage
   };
 })();
