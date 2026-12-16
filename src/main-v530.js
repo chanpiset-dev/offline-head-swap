@@ -456,55 +456,178 @@
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join('');
   }
-  // Inverted feathered mask on 02 Target: smoothly dissolves the masked head/hair area into the ambient wall behind it
-  function buildTargetFadeDefs(prefix, td) {
+  // Outward Wall-Pixel Inpainting for 02 Target: samples clean wall pixels OUTSIDE the blue mask and extends them inward
+  let targetInpaintCache = { key: '', url: null };
+  let inpaintTimer = null;
+
+  function extractCharDataUrl(charObj) {
+    const m = (charObj.head || '').match(/href="([^"]+)"/);
+    return m ? m[1] : null;
+  }
+
+  function refreshTargetInpaint() {
+    const t = library[state.target];
     const tFade = state.targetFeather ?? 0;
     const strokes = state.targetStrokes || [];
+    if(!t.isRaster || (tFade <= 0 && !strokes.length)) {
+      targetInpaintCache = { key: '', url: null };
+      return;
+    }
+    const td = dims(t);
     const tm = state.targetMask || preset(state.swapKind, td.w, td.h);
-    const hasFade = tFade > 0 || strokes.length > 0;
-    if(!hasFade) return { defs: '', maskId: null, ambientId: null };
+    const key = JSON.stringify({ id: state.target, tm, tFade, strokes });
+    if(targetInpaintCache.key === key) return;
 
-    const maskId = prefix + 'TgtMask';
-    const blurId = prefix + 'TgtBlur';
-    const ambientId = prefix + 'TgtAmbient';
-    const minRad = Math.min(tm.rx, tm.ry);
-    const blurStd = Math.max(4, (Math.max(12, tFade) / 100) * minRad * 0.45);
-    const coreRx = Math.max(4, tm.rx * Math.max(0.35, 0.88 - (tFade / 100) * 0.45));
-    const coreRy = Math.max(4, tm.ry * Math.max(0.35, 0.88 - (tFade / 100) * 0.45));
+    const url = extractCharDataUrl(t);
+    if(!url) return;
+    const img = new Image();
+    img.onload = () => {
+      // Work at fast proxy resolution (max 420px) for instant interactive updates
+      const scale = Math.min(1, 420 / Math.max(td.w, td.h));
+      const w = Math.max(24, Math.round(td.w * scale));
+      const h = Math.max(24, Math.round(td.h * scale));
+      const c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0, w, h);
+      const imgData = ctx.getImageData(0, 0, w, h);
+      const d = imgData.data;
 
-    // Ambient wall fill behind the faded hair: heavily blurred copy of the target image so no dark hole appears
-    const ambientBlur = Math.max(18, Math.round(Math.min(td.w, td.h) * 0.06));
-    const defs =
-      `<filter id="${blurId}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${blurStd.toFixed(2)}"/></filter>` +
-      `<filter id="${ambientId}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${ambientBlur}" edgeMode="duplicate"/></filter>` +
-      `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${td.w}" height="${td.h}">` +
-      `<rect x="0" y="0" width="${td.w}" height="${td.h}" fill="white"/>` +
-      (tFade > 0
-        ? `<g filter="url(#${blurId})">` +
-          `<ellipse cx="${tm.cx}" cy="${tm.cy}" rx="${tm.rx}" ry="${tm.ry}" fill="black" fill-opacity="${Math.min(1, tFade / 35).toFixed(2)}"/>` +
-          `<ellipse cx="${tm.cx}" cy="${tm.cy}" rx="${coreRx.toFixed(1)}" ry="${coreRy.toFixed(1)}" fill="black"/>` +
-          `</g>`
-        : '') +
-      (strokes.length ? `<g filter="url(#${blurId})">${renderStrokes(strokes, false)}</g>` : '') +
-      `</mask>`;
-    return { defs, maskId, ambientId };
+      // Build alpha mask of region to remove (1 = erase/inpaint, 0 = keep original)
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = w; maskCanvas.height = h;
+      const mCtx = maskCanvas.getContext('2d');
+      const cx = tm.cx * scale, cy = tm.cy * scale;
+      const rx = tm.rx * scale, ry = tm.ry * scale;
+      const blurPx = Math.max(2, (tFade / 100) * Math.min(rx, ry) * 0.35);
+
+      mCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
+      if(tFade > 0) {
+        mCtx.fillStyle = `rgba(255,255,255,${Math.min(1, tFade / 25).toFixed(2)})`;
+        mCtx.beginPath();
+        mCtx.ellipse(cx, cy, rx * 0.92, ry * 0.92, 0, 0, Math.PI * 2);
+        mCtx.fill();
+      }
+      if(strokes.length) {
+        mCtx.lineCap = 'round';
+        mCtx.lineJoin = 'round';
+        for(const st of strokes) {
+          if(st.mode !== 'erase') continue;
+          mCtx.strokeStyle = 'rgba(255,255,255,1)';
+          mCtx.lineWidth = Math.max(2, st.size * scale);
+          mCtx.beginPath();
+          st.pts.forEach((p, idx) => {
+            if(idx === 0) mCtx.moveTo(p[0]*scale, p[1]*scale);
+            else mCtx.lineTo(p[0]*scale, p[1]*scale);
+          });
+          mCtx.stroke();
+        }
+      }
+      // Restore strokes punch holes back in the erase mask
+      mCtx.filter = 'none';
+      mCtx.globalCompositeOperation = 'destination-out';
+      for(const st of strokes) {
+        if(st.mode !== 'restore') continue;
+        mCtx.strokeStyle = 'rgba(255,255,255,1)';
+        mCtx.lineWidth = Math.max(2, st.size * scale);
+        mCtx.beginPath();
+        st.pts.forEach((p, idx) => {
+          if(idx === 0) mCtx.moveTo(p[0]*scale, p[1]*scale);
+          else mCtx.lineTo(p[0]*scale, p[1]*scale);
+        });
+        mCtx.stroke();
+      }
+
+      const mData = mCtx.getImageData(0, 0, w, h).data;
+      const hole = new Uint8Array(w * h);
+      for(let i = 0; i < w * h; i++) {
+        if(mData[i * 4 + 3] > 20) hole[i] = 1;
+      }
+
+      // Iterative inward diffusion from clean boundary pixels (zero hair color bleeding!)
+      const out = new Uint8ClampedArray(d);
+      let remaining = 1, passes = 0;
+      const maxPasses = Math.max(w, h);
+      while(remaining > 0 && passes < maxPasses) {
+        remaining = 0;
+        passes++;
+        const nextHole = new Uint8Array(hole);
+        for(let y = 1; y < h - 1; y++) {
+          for(let x = 1; x < w - 1; x++) {
+            const idx = y * w + x;
+            if(!hole[idx]) continue;
+            let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+            // Weight horizontal neighbors slightly higher to preserve vertical wall/door lines
+            const dirs = [[-1,0,2],[1,0,2],[0,-1,1],[0,1,1],[-1,-1,1],[1,-1,1],[-1,1,1],[1,1,1]];
+            for(const [dx, dy, wt] of dirs) {
+              const nIdx = (y + dy) * w + (x + dx);
+              if(!hole[nIdx]) {
+                const p = nIdx * 4;
+                rSum += out[p] * wt;
+                gSum += out[p+1] * wt;
+                bSum += out[p+2] * wt;
+                wSum += wt;
+              }
+            }
+            if(wSum > 0) {
+              const p = idx * 4;
+              out[p] = rSum / wSum;
+              out[p+1] = gSum / wSum;
+              out[p+2] = bSum / wSum;
+              nextHole[idx] = 0;
+            } else {
+              remaining++;
+            }
+          }
+        }
+        hole.set(nextHole);
+      }
+
+      // Blend inpainted wall patch smoothly with original image using the feathered alpha mask
+      for(let i = 0; i < w * h; i++) {
+        const alpha = mData[i * 4 + 3] / 255;
+        if(alpha > 0) {
+          const p = i * 4;
+          // Add subtle natural sensor grain (+/- 2) so inpainted wall isn't plasticky
+          const grain = ((Math.sin(i * 12.9898) * 43758.5453) % 1 - 0.5) * 3.5;
+          d[p]   = Math.max(0, Math.min(255, d[p]   * (1 - alpha) + (out[p]   + grain) * alpha));
+          d[p+1] = Math.max(0, Math.min(255, d[p+1] * (1 - alpha) + (out[p+1] + grain) * alpha));
+          d[p+2] = Math.max(0, Math.min(255, d[p+2] * (1 - alpha) + (out[p+2] + grain) * alpha));
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+      targetInpaintCache = { key, url: c.toDataURL('image/png') };
+      render();
+    };
+    img.src = url;
   }
+
+  function scheduleInpaint() {
+    clearTimeout(inpaintTimer);
+    inpaintTimer = setTimeout(refreshTargetInpaint, 40);
+  }
+
   function renderTargetLayer(prefix, showUi=false) {
     const t=library[state.target], td=dims(t);
     const fDef = buildToneFilter(prefix+'Tone', state.targetTone);
-    const fade = buildTargetFadeDefs(prefix, td);
-    const defs = (fDef || fade.defs) ? `<defs>${fDef}${fade.defs}</defs>` : '';
+    const defs = fDef ? `<defs>${fDef}</defs>` : '';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
-    const baseArt = backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w);
 
-    let composedTarget = baseArt;
-    if(fade.maskId) {
-      // Ambient blurred wall sits underneath so dissolving hair blends into the background color instead of a black hole
-      composedTarget =
-        `<g filter="url(#${fade.ambientId})">${baseArt}</g>` +
-        `<g mask="url(#${fade.maskId})">${baseArt}</g>`;
+    const tFade = state.targetFeather ?? 0;
+    const strokes = state.targetStrokes || [];
+    if(t.isRaster && (tFade > 0 || strokes.length > 0)) {
+      scheduleInpaint();
     }
-    const graded = fDef ? `<g filter="url(#${prefix}Tone)">${composedTarget}</g>` : composedTarget;
+
+    let baseArt;
+    if(t.isRaster && targetInpaintCache.url && (tFade > 0 || strokes.length > 0)) {
+      const imgTag = `<image href="${targetInpaintCache.url}" width="${td.w}" height="${td.h}" preserveAspectRatio="xMidYMid meet"/>`;
+      baseArt = backdrop(t) + flipItem(imgTag, state.targetMirror, td.w);
+    } else {
+      baseArt = backdrop(t) + flipItem(body(t) + (keepTargetHead ? head(t) : ''), state.targetMirror, td.w);
+    }
+
+    const graded = fDef ? `<g filter="url(#${prefix}Tone)">${baseArt}</g>` : baseArt;
     const tm = state.targetMask || preset(state.swapKind, td.w, td.h);
     const overlay = showUi && state.overlay
       ? renderStrokes(state.targetStrokes, true) + (category !== 'eraser' ? maskOverlayMarkup(tm, td, '#38bdf8', 'target') : '')
