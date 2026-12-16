@@ -48,30 +48,57 @@ window.VectorImport = (() => {
     };
   }
 
-  // Convert PNG, JPEG, or WebP files into SVG image layers keeping original dimensions.
+  // Fast mobile-friendly raster loader: uses ObjectURL + caps extreme mobile dimensions (max 1600px) so SVG stays responsive.
   function readImage(file) {
     return new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const dataUrl = reader.result;
-        const img = new Image();
-        img.onload = () => {
-          const w = img.naturalWidth || 320;
-          const h = img.naturalHeight || 360;
-          const tag = `<image href="${dataUrl}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>`;
+      const rawUrl = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        const origW = img.naturalWidth || 320;
+        const origH = img.naturalHeight || 360;
+        const maxSide = 1600;
+        const scale = Math.min(1, maxSide / Math.max(origW, origH));
+        const w = Math.max(16, Math.round(origW * scale));
+        const h = Math.max(16, Math.round(origH * scale));
+
+        if (scale < 1) {
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          c.getContext('2d').drawImage(img, 0, 0, w, h);
+          URL.revokeObjectURL(rawUrl);
+          c.toBlob(blob => {
+            if (!blob) return reject(Error('Unable to process image file.'));
+            const optUrl = URL.createObjectURL(blob);
+            const tag = `<image href="${optUrl}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>`;
+            resolve({
+              head: `<g id="head">${tag}</g>`,
+              body: `<g id="body">${tag}</g>`,
+              isRaster: true,
+              w,
+              h,
+              exportW: origW,
+              exportH: origH
+            });
+          }, 'image/png');
+        } else {
+          const tag = `<image href="${rawUrl}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>`;
           resolve({
             head: `<g id="head">${tag}</g>`,
             body: `<g id="body">${tag}</g>`,
             isRaster: true,
             w,
-            h
+            h,
+            exportW: origW,
+            exportH: origH
           });
-        };
-        img.onerror = () => reject(Error('Unable to decode image file.'));
-        img.src = dataUrl;
+        }
       };
-      reader.onerror = () => reject(Error('Unable to read image file.'));
-      reader.readAsDataURL(file);
+      img.onerror = () => {
+        URL.revokeObjectURL(rawUrl);
+        reject(Error('Unable to decode image file.'));
+      };
+      img.src = rawUrl;
     });
   }
 
