@@ -636,10 +636,12 @@
   }
   function maskOverlayMarkup(m, d, strokeColor='#6ee7b7', targetTag='source') {
     const pts=[['n',m.cx,m.cy-m.ry],['e',m.cx+m.rx,m.cy],['s',m.cx,m.cy+m.ry],['w',m.cx-m.rx,m.cy]];
-    const r = Math.max(6, Math.round(Math.min(d.w, d.h) * 0.02));
+    const isTouch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    const r = Math.max(isTouch ? 12 : 6, Math.round(Math.min(d.w, d.h) * (isTouch ? 0.036 : 0.02)));
+    const hitR = r * 2.2;
     const fill = strokeColor === '#38bdf8' ? 'rgba(56,189,248,.12)' : 'rgba(110,231,183,.14)';
-    return `<g data-mask-ui="${targetTag}"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="${fill}" stroke="${strokeColor}" stroke-width="${Math.max(2, r*0.3)}" stroke-dasharray="6 4" data-handle="move" data-mask-owner="${targetTag}" style="cursor:move"/>`+
-      pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${strokeColor}" stroke="#081018" stroke-width="${Math.max(2, r*0.3)}" data-handle="${h}" data-mask-owner="${targetTag}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
+    return `<g data-mask-ui="${targetTag}"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="${fill}" stroke="${strokeColor}" stroke-width="${Math.max(2, r*0.25)}" stroke-dasharray="6 4" data-handle="move" data-mask-owner="${targetTag}" style="cursor:move"/>`+
+      pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${hitR}" fill="transparent" data-handle="${h}" data-mask-owner="${targetTag}"/><circle cx="${x}" cy="${y}" r="${r}" fill="${strokeColor}" stroke="#081018" stroke-width="${Math.max(2, r*0.25)}" data-handle="${h}" data-mask-owner="${targetTag}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
   }
   function composite() {
     const s=library[state.source],t=library[state.target];
@@ -703,12 +705,15 @@
     const srcArt = backdrop(s)+flipItem(body(s)+head(s),state.sourceMirror,sd.w);
     $('sourceView').innerHTML = srcDefs + (srcFilterDef ? `<g filter="url(#sourceTonePreview)">${srcArt}</g>` : srcArt) + sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
+    $('sourceView').style.touchAction='none';
     $('targetView').innerHTML=renderTargetLayer('prevTgt', true);
     $('targetView').style.cursor=category==='eraser'?'crosshair':'default';
+    $('targetView').style.touchAction='none';
     $('resultView').innerHTML=state.mode==='original'?renderTargetLayer('resOrigTgt', false):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
     M.ellipse(state.mask)+'</g>'+renderStrokes(state.strokes, false):composite();
     if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
+    $('resultView').style.touchAction='none';
     $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
     $('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
     $('swapDescription').textContent=state.swapKind==='face'?'Face Swap: transfer the selected facial region while retaining the target head and hair outside the selection.':'Full Head Swap: replace the target head with the selected source head, including hair.';
@@ -851,10 +856,16 @@
       return;
     }
     if(!placement||placement.id!==e.pointerId)return;
-    const p=svgPoint(resultView,e), td=dims(library[state.target]);
+    const p=svgPoint(resultView,e), td=dims(library[state.target]), sd=dims(library[state.source]);
     state.x=Math.max(-td.w,Math.min(td.w,Math.round(placement.ox+p.x-placement.x)));
     state.y=Math.max(-td.h,Math.min(td.h,Math.round(placement.oy+p.y-placement.y)));
-    render();
+    const placedEl = resultView.querySelector('[data-placement]');
+    if(placedEl) {
+      const scx=sd.w/2, scy=sd.h*0.4, tcx=td.w/2, tcy=td.h*0.4;
+      placedEl.setAttribute('transform', `translate(${tcx+state.x} ${tcy+state.y}) rotate(${state.rotation}) scale(${state.scale}) translate(${-scx} ${-scy})`);
+    } else {
+      render();
+    }
   },true);
   for(const event of ['pointerup','pointercancel','lostpointercapture']) {
     resultView.addEventListener(event,e=> {
@@ -944,9 +955,9 @@
     if($('save').disabled)return;
     $('save').disabled=true;
     $('status').textContent='Exporting PNG…';
-    const td=dims(library[state.target]);
-    const outW = td.w;
-    const outH = td.h;
+    const tObj=library[state.target], td=dims(tObj);
+    const outW = tObj.exportW || td.w;
+    const outH = tObj.exportH || td.h;
     const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${td.w} ${td.h}">`+composite()+`</svg>`;
     const url=URL.createObjectURL(new Blob([svg], {
       type:'image/svg+xml'
