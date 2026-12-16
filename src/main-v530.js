@@ -21,6 +21,10 @@
     sourceTone:defaultTone(),
     targetTone:defaultTone(),
     brushMode:'erase',brushSize:18,strokes:[],
+    hairTintStrokes:[],
+    hairTintColor:'#1a1718',
+    hairTintOpacity:85,
+    hairAutoMaskDataUrl:null,
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false, isFullscreen=false;
@@ -97,6 +101,10 @@
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
       }
+      if(id==='target') {
+        state.hairTintStrokes=[];
+        state.hairAutoMaskDataUrl=null;
+      }
       const sdNow = dims(library[state.source]), tdNow = dims(library[state.target]);
       state.scale = Number(Math.max(0.05, Math.min(3, tdNow.w / sdNow.w)).toFixed(2));
       state.x = 0;
@@ -125,7 +133,6 @@
     const style=document.createElement('style');
     style.id='minimalStudioStyle';
     style.textContent=`
-      /* Hide verbose marketing copy, redundant subheadings, and developer helper text */
       .eyebrow,
       .hero p,
       .hero-sub,
@@ -145,7 +152,6 @@
         display: none !important;
       }
 
-      /* Compact 1-row minimalist header */
       .hero, header {
         padding-top: 8px !important;
         padding-bottom: 6px !important;
@@ -167,7 +173,6 @@
         display: none !important;
       }
 
-      /* Prominent custom photo picker buttons right above Pic 1 & Pic 2 */
       .min-pick-btn {
         display: block;
         width: 100%;
@@ -194,7 +199,6 @@
         margin: 0 0 6px 0 !important;
       }
 
-      /* Compact 03 / Result header bar */
       #resultSection .panel-top {
         display: flex !important;
         align-items: center !important;
@@ -213,7 +217,6 @@
         white-space: nowrap;
       }
 
-      /* Fullscreen iPhone Photos-style studio */
       body.fs-result-mode {
         overflow: hidden !important;
         background: #000 !important;
@@ -284,7 +287,6 @@
         border-color: #facc15;
       }
 
-      /* Floating PiP window for 01 / Source when Mask tab is active in Full Screen */
       #fsPipBox {
         display: none;
       }
@@ -309,7 +311,6 @@
         touch-action: none;
       }
 
-      /* Eye-align instruction banner */
       #eyeAlignBanner {
         display: none;
       }
@@ -341,7 +342,6 @@
         font-size: 11px;
       }
 
-      /* Bottom frosted control dock in Full Screen */
       body.fs-result-mode .settings {
         position: fixed !important;
         left: 0 !important;
@@ -360,6 +360,8 @@
       }
       body.fs-result-mode .settings .swap-tabs {
         margin-bottom: 8px !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
       }
       body.fs-result-mode .settings .tool-strip {
         margin-bottom: 8px !important;
@@ -376,6 +378,15 @@
       body.fs-result-mode .settings .edit-ruler {
         height: 40px !important;
       }
+      .hair-swatch {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 999px;
+        border: 1.5px solid #fff;
+        margin-right: 4px;
+        vertical-align: middle;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -383,7 +394,6 @@
   function setupMinimalAndFullscreenUI() {
     injectMinimalStyles();
 
-    // Always inject + Pic 1 / + Pic 2 buttons directly above the sourceView and targetView SVGs
     for(const [id, svgId, label] of [['source', 'sourceView', '+ Pic 1'], ['target', 'targetView', '+ Pic 2']]) {
       const svgEl = $(svgId);
       if(svgEl && !$(id+'PickBtn')) {
@@ -481,10 +491,20 @@
     render();
   }
 
-  // --- FEATURE 1: AUTO SKIN TONE & LIGHTING MATCH ---
+  // --- IMAGE SAMPLING & AUTO SKIN / HAIR COLOR MATCH ---
   function extractImageUrl(charObj) {
     const m = (charObj.head || '').match(/href="([^"]+)"/);
     return m ? m[1] : null;
+  }
+
+  function loadImageElement(url) {
+    return new Promise((resolve) => {
+      if(!url) return resolve(null);
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => resolve(null);
+      img.src = url;
+    });
   }
 
   function sampleRegionRgb(imgUrl, w, h, cx, cy, rx, ry, mirror=false) {
@@ -556,6 +576,166 @@
       warmth: nextWarmth
     };
     state.toneTarget = 'source';
+    endGesture();
+    render();
+  }
+
+  // --- AUTO HAIR COLOR DETECTION & TINT MASK GENERATOR ---
+  function rgbToHex(r, g, b) {
+    const toHex = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+  }
+
+  async function autoMatchHairColor() {
+    const sObj = library[state.source], tObj = library[state.target];
+    if(!sObj.isRaster || !tObj.isRaster) return;
+    const sd = dims(sObj), td = dims(tObj);
+    const [sImg, tImg] = await Promise.all([
+      loadImageElement(extractImageUrl(sObj)),
+      loadImageElement(extractImageUrl(tObj))
+    ]);
+    if(!sImg || !tImg) return;
+
+    // 1. Sample Pic 1 hair color from the upper 35% of the Source mask
+    const sc = document.createElement('canvas');
+    const sScale = Math.min(1, 256 / Math.max(sd.w, sd.h));
+    sc.width = Math.max(16, Math.round(sd.w * sScale));
+    sc.height = Math.max(16, Math.round(sd.h * sScale));
+    const sCtx = sc.getContext('2d');
+    if(state.sourceMirror) {
+      sCtx.translate(sc.width, 0);
+      sCtx.scale(-1, 1);
+    }
+    sCtx.drawImage(sImg, 0, 0, sc.width, sc.height);
+
+    const m = state.mask;
+    const hx0 = Math.max(0, Math.round((m.cx - m.rx * 0.65) * sScale));
+    const hy0 = Math.max(0, Math.round((m.cy - m.ry * 0.92) * sScale));
+    const hw = Math.max(4, Math.min(sc.width - hx0, Math.round(m.rx * 1.3 * sScale)));
+    const hh = Math.max(4, Math.min(sc.height - hy0, Math.round(m.ry * 0.48 * sScale)));
+    const sData = sCtx.getImageData(hx0, hy0, hw, hh).data;
+
+    // Collect pixels in upper mask and pick median/dark-dominant hair cluster (avoiding forehead skin)
+    const hairSamples = [];
+    for(let i=0; i<sData.length; i+=4) {
+      if(sData[i+3] < 128) continue;
+      const r = sData[i], g = sData[i+1], b = sData[i+2];
+      const lum = 0.299*r + 0.587*g + 0.114*b;
+      hairSamples.push({ r, g, b, lum });
+    }
+    if(!hairSamples.length) return;
+    hairSamples.sort((a, b) => a.lum - b.lum);
+    // Take the lower-mid quartile (20%-45%) which reliably represents Pic 1's hair shade
+    const qStart = Math.floor(hairSamples.length * 0.15);
+    const qEnd = Math.max(qStart + 1, Math.floor(hairSamples.length * 0.45));
+    let sr=0, sg=0, sb=0, sCnt=0;
+    for(let i=qStart; i<qEnd; i++) {
+      sr += hairSamples[i].r; sg += hairSamples[i].g; sb += hairSamples[i].b; sCnt++;
+    }
+    const srcHairHex = rgbToHex(sr/sCnt, sg/sCnt, sb/sCnt);
+
+    // 2. Analyze Pic 2 around the placed head perimeter to isolate Pic 2's protruding hair vs background & skin
+    const tc = document.createElement('canvas');
+    const tScale = Math.min(1, 360 / Math.max(td.w, td.h));
+    const tw = Math.max(24, Math.round(td.w * tScale));
+    const th = Math.max(24, Math.round(td.h * tScale));
+    tc.width = tw; tc.height = th;
+    const tCtx = tc.getContext('2d');
+    if(state.targetMirror) {
+      tCtx.translate(tw, 0);
+      tCtx.scale(-1, 1);
+    }
+    tCtx.drawImage(tImg, 0, 0, tw, th);
+    const tImgData = tCtx.getImageData(0, 0, tw, th).data;
+
+    // Estimate placed head center and radii in Target coordinates
+    const scx = sd.w / 2, scy = sd.h * 0.4;
+    const tcx = td.w / 2 + state.x, tcy = td.h * 0.4 + state.y;
+    const headCx = (tcx + (m.cx - scx) * state.scale) * tScale;
+    const headCy = (tcy + (m.cy - scy) * state.scale) * tScale;
+    const headRx = m.rx * state.scale * tScale;
+    const headRy = m.ry * state.scale * tScale;
+
+    // Sample Pic 2's existing hair ring just outside the top/sides of the placed head (1.02x to 1.28x radius)
+    let hr=0, hg=0, hb=0, hCount=0;
+    for(let y=0; y<th; y++) {
+      for(let x=0; x<tw; x++) {
+        const nx = (x - headCx) / Math.max(4, headRx);
+        const ny = (y - headCy) / Math.max(4, headRy);
+        const distSq = nx*nx + ny*ny;
+        // Upper & side crown ring where Target hair peeks out
+        if(distSq >= 0.96 && distSq <= 1.65 && ny < 0.45) {
+          const idx = (y * tw + x) * 4;
+          hr += tImgData[idx]; hg += tImgData[idx+1]; hb += tImgData[idx+2];
+          hCount++;
+        }
+      }
+    }
+    if(!hCount) return;
+    hr /= hCount; hg /= hCount; hb /= hCount;
+
+    // Sample background color from top-left and top-right corners of Pic 2 so we never tint the wall/background
+    let br=0, bg=0, bb=0, bCount=0;
+    const pad = Math.max(4, Math.round(tw * 0.08));
+    for(let y=0; y<pad; y++) {
+      for(let x=0; x<tw; x++) {
+        if(x < pad || x >= tw - pad) {
+          const idx = (y * tw + x) * 4;
+          br += tImgData[idx]; bg += tImgData[idx+1]; bb += tImgData[idx+2];
+          bCount++;
+        }
+      }
+    }
+    br /= Math.max(1, bCount); bg /= Math.max(1, bCount); bb /= Math.max(1, bCount);
+
+    // Build soft alpha mask over Pic 2 pixels close to Pic 2's hair color inside the hair halo (0.85x to 1.95x head radius)
+    const maskCanvas = document.createElement('canvas');
+    maskCanvas.width = tw;
+    maskCanvas.height = th;
+    const mCtx = maskCanvas.getContext('2d');
+    const outImg = mCtx.createImageData(tw, th);
+    const out = outImg.data;
+
+    for(let y=0; y<th; y++) {
+      for(let x=0; x<tw; x++) {
+        const nx = (x - headCx) / Math.max(4, headRx);
+        const ny = (y - headCy) / Math.max(4, headRy);
+        const distSq = nx*nx + ny*ny;
+        // Hair zone: around crown, sides, and back of neck (exclude lower chest)
+        if(distSq < 0.72 || distSq > 3.6 || ny > 1.45) continue;
+
+        const idx = (y * tw + x) * 4;
+        const r = tImgData[idx], g = tImgData[idx+1], b = tImgData[idx+2];
+
+        const dHair = Math.hypot(r - hr, g - hg, b - hb);
+        const dBg = Math.hypot(r - br, g - bg, b - bb);
+
+        // Must be closer to Pic 2's hair tone than the background wall, and within color tolerance
+        if(dHair < 78 && dHair < dBg * 0.92) {
+          const colorWeight = Math.max(0, Math.min(1, 1 - (dHair / 78)));
+          const radialFade = distSq > 2.2 ? Math.max(0, 1 - (distSq - 2.2) / 1.4) : 1;
+          const alpha = Math.round(255 * Math.pow(colorWeight, 0.75) * radialFade);
+          out[idx] = 255;
+          out[idx+1] = 255;
+          out[idx+2] = 255;
+          out[idx+3] = alpha;
+        }
+      }
+    }
+    mCtx.putImageData(outImg, 0, 0);
+
+    // Slight Gaussian blur on mask canvas for seamless hair-strand edges
+    const smoothCanvas = document.createElement('canvas');
+    smoothCanvas.width = tw;
+    smoothCanvas.height = th;
+    const smCtx = smoothCanvas.getContext('2d');
+    smCtx.filter = 'blur(2px)';
+    smCtx.drawImage(maskCanvas, 0, 0);
+
+    beginGesture();
+    state.hairTintColor = srcHairHex;
+    state.hairAutoMaskDataUrl = smoothCanvas.toDataURL('image/png');
+    if(state.hairTintOpacity < 50) state.hairTintOpacity = 85;
     endGesture();
     render();
   }
@@ -659,7 +839,8 @@
       contrast: ['contrast','Contrast',50,150,1],
       saturation: ['saturation','Saturation',0,200,1],
       warmth: ['warmth','Warmth',-50,50,1],
-      brushSize: ['brushSize','Brush',2,Math.max(60, Math.round(maxDim*0.12)),1]
+      brushSize: ['brushSize','Brush',2,Math.max(60, Math.round(maxDim*0.12)),1],
+      hairTintOpacity: ['hairTintOpacity','Tint strength',0,100,1]
     };
     return defs[k];
   }
@@ -689,6 +870,10 @@
         state.mask=preset(state.swapKind, s.w, s.h);
         state.strokes=[];
       }
+      if(id==='target') {
+        state.hairTintStrokes=[];
+        state.hairAutoMaskDataUrl=null;
+      }
       if($(id+'ImportStatus')) $(id+'ImportStatus').textContent='';
       render();
     };
@@ -696,6 +881,7 @@
   const categories= {
     mask:['cx','cy','rx','ry'],
     eraser:['brushSize'],
+    hair:['brushSize','hairTintOpacity'],
     placement:['scale','rotation','x','y'],
     blend:['feather','neckFade','softness','brightness','contrast','saturation','warmth']
   };
@@ -703,12 +889,12 @@
   const glyph= {
     cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',
     feather:'◐',neckFade:'⬓',softness:'◌',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
-    brushSize:'●'
+    brushSize:'●',hairTintOpacity:'💧'
   };
   const definition=()=>getSliderDef(selected);
   function formatValue(k,v) {
     if(k==='scale')return Math.round(v*100)+'%';
-    if(['feather','neckFade','softness','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
+    if(['feather','neckFade','softness','brightness','contrast','saturation','hairTintOpacity'].includes(k))return Math.round(v)+'%';
     if(k==='rotation')return Math.round(v)+'°';
     if(k==='warmth')return (v>0?'+':'')+Math.round(v);
     if(k==='brushSize')return Math.round(v)+'px';
@@ -727,21 +913,32 @@
       if(b.dataset.toneTarget)b.setAttribute('aria-pressed',String(b.dataset.toneTarget===state.toneTarget));
     }
   }
-  function ensureEraserTab() {
-    if($('eraserTab'))return;
-    const btn=document.createElement('button');
-    btn.id='eraserTab';
-    btn.type='button';
-    btn.textContent='Eraser';
-    btn.setAttribute('aria-pressed','false');
-    btn.onclick=()=>tools('eraser');
-    $('maskTab').after(btn);
+  function ensureExtraTabs() {
+    if(!$('eraserTab')) {
+      const btn=document.createElement('button');
+      btn.id='eraserTab';
+      btn.type='button';
+      btn.textContent='Eraser';
+      btn.setAttribute('aria-pressed','false');
+      btn.onclick=()=>tools('eraser');
+      $('maskTab').after(btn);
+    }
+    if(!$('hairTab')) {
+      const hBtn=document.createElement('button');
+      hBtn.id='hairTab';
+      hBtn.type='button';
+      hBtn.textContent='Hair';
+      hBtn.setAttribute('aria-pressed','false');
+      hBtn.onclick=()=>tools('hair');
+      $('eraserTab').after(hBtn);
+    }
   }
   function tools(next) {
     category=next;
     selected=categories[next][0];
     $('toolStrip').replaceChildren();
     if(next==='eraser') {
+      if(state.brushMode !== 'erase' && state.brushMode !== 'restore') state.brushMode = 'erase';
       for(const [modeKey,label,sym] of [['erase','Erase','⌫'],['restore','Restore','✎']]) {
         const b=document.createElement('button'),icon=document.createElement('span');
         b.type='button';
@@ -772,6 +969,54 @@
         render();
       };
       $('toolStrip').append(clearBtn);
+    }
+    if(next==='hair') {
+      if(state.brushMode !== 'tint' && state.brushMode !== 'untint') state.brushMode = 'tint';
+      const autoHairBtn=document.createElement('button'),aIcon=document.createElement('span');
+      autoHairBtn.type='button';
+      autoHairBtn.className='tool-button';
+      aIcon.className='tool-symbol';
+      aIcon.textContent='✦';
+      aIcon.setAttribute('aria-hidden','true');
+      const swatch=document.createElement('span');
+      swatch.className='hair-swatch';
+      swatch.style.background=state.hairTintColor || '#1a1718';
+      autoHairBtn.append(aIcon, swatch, document.createTextNode('Auto Hair'));
+      autoHairBtn.onclick=()=>autoMatchHairColor();
+      $('toolStrip').append(autoHairBtn);
+
+      for(const [modeKey,label,sym] of [['tint','Tint Brush','🖌'],['untint','Erase Tint','⌫']]) {
+        const b=document.createElement('button'),icon=document.createElement('span');
+        b.type='button';
+        b.dataset.brush=modeKey;
+        b.className='tool-button';
+        icon.className='tool-symbol';
+        icon.textContent=sym;
+        icon.setAttribute('aria-hidden','true');
+        b.append(icon,document.createTextNode(label));
+        b.onclick=()=> {
+          state.brushMode=modeKey;
+          updateRuler();
+        };
+        $('toolStrip').append(b);
+      }
+
+      const clearHairBtn=document.createElement('button'),cIcon=document.createElement('span');
+      clearHairBtn.type='button';
+      clearHairBtn.className='tool-button';
+      cIcon.className='tool-symbol';
+      cIcon.textContent='↺';
+      cIcon.setAttribute('aria-hidden','true');
+      clearHairBtn.append(cIcon,document.createTextNode('Reset Hair'));
+      clearHairBtn.onclick=()=> {
+        if(!state.hairTintStrokes?.length && !state.hairAutoMaskDataUrl)return;
+        beginGesture();
+        state.hairTintStrokes=[];
+        state.hairAutoMaskDataUrl=null;
+        endGesture();
+        render();
+      };
+      $('toolStrip').append(clearHairBtn);
     }
     if(next==='placement') {
       const eyeBtn=document.createElement('button'),icon=document.createElement('span');
@@ -940,14 +1185,40 @@
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join('');
   }
+  function renderHairTintStrokes(list) {
+    if(!list||!list.length)return '';
+    return list.map(st=>{
+      const d=st.pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
+      const color=st.mode==='untint'?'#000':'#fff';
+      return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    }).join('');
+  }
   function renderTargetLayer(prefix) {
     const t=library[state.target], td=dims(t);
     const fDef = buildSourceFilter(prefix+'Tone', state.targetTone, 0);
-    const defs = fDef ? `<defs>${fDef}</defs>` : '';
+    const hasHairTint = Boolean(state.hairAutoMaskDataUrl || (state.hairTintStrokes && state.hairTintStrokes.length));
+    const hairMaskId = prefix + 'HairTintMask';
+    const hairBlurId = prefix + 'HairBlur';
+    let defsContent = fDef;
+    if(hasHairTint) {
+      defsContent += `<filter id="${hairBlurId}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3"/></filter>` +
+        `<mask id="${hairMaskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${td.w}" height="${td.h}">` +
+        `<rect width="${td.w}" height="${td.h}" fill="black"/>` +
+        (state.hairAutoMaskDataUrl ? `<image href="${state.hairAutoMaskDataUrl}" x="0" y="0" width="${td.w}" height="${td.h}"/>` : '') +
+        `<g filter="url(#${hairBlurId})">${renderHairTintStrokes(state.hairTintStrokes)}</g>` +
+        `</mask>`;
+    }
+    const defs = defsContent ? `<defs>${defsContent}</defs>` : '';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
     const baseArt = backdrop(t) + flipItem(body(t) + (keepTargetHead ? head(t) : ''), state.targetMirror, td.w);
     const graded = fDef ? `<g filter="url(#${prefix}Tone)">${baseArt}</g>` : baseArt;
-    return defs + graded;
+    const tintOpacity = Math.max(0, Math.min(1, (state.hairTintOpacity ?? 85) / 100));
+    const hairTintOverlay = hasHairTint && tintOpacity > 0
+      ? `<g mask="url(#${hairMaskId})" style="mix-blend-mode:multiply">` +
+        `<rect width="${td.w}" height="${td.h}" fill="${state.hairTintColor || '#1a1718'}" opacity="${tintOpacity.toFixed(2)}"/>` +
+        `</g>`
+      : '';
+    return defs + graded + hairTintOverlay;
   }
   function maskOverlayMarkup(m, d, strokeColor='#6ee7b7', targetTag='source') {
     const pts=[['n',m.cx,m.cy-m.ry],['e',m.cx+m.rx,m.cy],['s',m.cx,m.cy+m.ry],['w',m.cx-m.rx,m.cy]];
@@ -1020,7 +1291,7 @@
     $('sourceView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('targetView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     $('resultView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
-    const showHandles = state.overlay && category !== 'eraser';
+    const showHandles = state.overlay && category !== 'eraser' && category !== 'hair';
     const sourceOverlay = state.overlay ? (renderStrokes(state.strokes, true) + (showHandles ? maskOverlayMarkup(state.mask, sd, '#6ee7b7', 'source') : '')) : '';
     const srcFilterDef = buildSourceFilter('sourceTonePreview', state.sourceTone, 0);
     const srcDefs = srcFilterDef ? `<defs>${srcFilterDef}</defs>` : '';
@@ -1043,7 +1314,7 @@
     $('resultView').innerHTML=state.mode==='original'?renderTargetLayer('resOrigTgt'):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
     M.ellipse(state.mask)+'</g>'+renderStrokes(state.strokes, false):composite(isDragging);
     if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
-    $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
+    $('resultView').style.cursor=(category==='eraser'||category==='hair')?'crosshair':'default';
     $('resultView').style.touchAction='none';
     $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
     $('headMode').setAttribute('aria-pressed',String(state.swapKind==='head'));
@@ -1166,6 +1437,10 @@
       startBrush(resultView, 'strokes', resultToSourcePoint, state.scale, e);
       return;
     }
+    if(category==='hair'&&state.mode==='composite') {
+      startBrush(resultView, 'hairTintStrokes', ev=>svgPoint(resultView,ev), 1, e);
+      return;
+    }
     if(state.mode!=='composite')return;
     if(!isFullscreen && !e.target.closest('[data-placement]'))return;
 
@@ -1257,6 +1532,8 @@
   };
   $('mirrorTarget').onclick=()=> {
     state.targetMirror=!state.targetMirror;
+    state.hairTintStrokes=[];
+    state.hairAutoMaskDataUrl=null;
     render();
   };
   $('overlay').onchange=e=> {
@@ -1298,6 +1575,8 @@
     const sd=dims(library[state.source]), td=dims(library[state.target]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
     state.strokes=[];
+    state.hairTintStrokes=[];
+    state.hairAutoMaskDataUrl=null;
     state.scale = Number(Math.max(0.05, Math.min(3, td.w / sd.w)).toFixed(2));
     state.x = 0;
     state.y = 0;
@@ -1351,7 +1630,7 @@
 
   // Initialize the interface.
   setupMinimalAndFullscreenUI();
-  ensureEraserTab();
+  ensureExtraTabs();
   tools('mask');
   render();
 })();
