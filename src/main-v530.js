@@ -16,7 +16,7 @@
     toneTarget:'source',
     sourceTone:defaultTone(),
     targetTone:defaultTone(),
-    brushMode:'erase',brushSize:18,strokes:[],
+    brushMode:'erase',brushSize:18,strokes:[],targetStrokes:[],lastBrushTarget:'source',
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false;
@@ -91,6 +91,8 @@
       if(id==='source') {
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
+      } else {
+        state.targetStrokes=[];
       }
       const sdNow = dims(library[state.source]), tdNow = dims(library[state.target]);
       state.scale = Number(Math.max(0.05, Math.min(3, tdNow.w / sdNow.w)).toFixed(2));
@@ -162,6 +164,8 @@
         const s=dims(library[state.source]);
         state.mask=preset(state.swapKind, s.w, s.h);
         state.strokes=[];
+      } else {
+        state.targetStrokes=[];
       }
       $(id+'ImportStatus').textContent='';
       render();
@@ -231,19 +235,37 @@
         };
         $('toolStrip').append(b);
       }
-      const clearBtn=document.createElement('button'),icon=document.createElement('span');
-      clearBtn.type='button';
-      clearBtn.className='tool-button';
-      icon.className='tool-symbol';
-      icon.textContent='↺';
-      icon.setAttribute('aria-hidden','true');
-      clearBtn.append(icon,document.createTextNode('Clear strokes'));
-      clearBtn.onclick=()=> {
-        if(!state.strokes.length)return;
+      const clearSrcBtn=document.createElement('button'),icon1=document.createElement('span');
+      clearSrcBtn.type='button';
+      clearSrcBtn.className='tool-button';
+      icon1.className='tool-symbol';
+      icon1.textContent='↺';
+      icon1.setAttribute('aria-hidden','true');
+      clearSrcBtn.append(icon1,document.createTextNode('Clear 01'));
+      clearSrcBtn.onclick=()=> {
+        if(!state.strokes?.length)return;
+        beginGesture();
         state.strokes=[];
+        endGesture();
         render();
       };
-      $('toolStrip').append(clearBtn);
+      $('toolStrip').append(clearSrcBtn);
+
+      const clearTgtBtn=document.createElement('button'),icon2=document.createElement('span');
+      clearTgtBtn.type='button';
+      clearTgtBtn.className='tool-button';
+      icon2.className='tool-symbol';
+      icon2.textContent='↺';
+      icon2.setAttribute('aria-hidden','true');
+      clearTgtBtn.append(icon2,document.createTextNode('Clear 02'));
+      clearTgtBtn.onclick=()=> {
+        if(!state.targetStrokes?.length)return;
+        beginGesture();
+        state.targetStrokes=[];
+        endGesture();
+        render();
+      };
+      $('toolStrip').append(clearTgtBtn);
     }
     if(next==='blend') {
       for(const [tKey,label,sym] of [['source','01 Source','01'],['target','02 Target','02']]) {
@@ -377,20 +399,31 @@
       `<feColorMatrix type="saturate" values="${sat.toFixed(4)}"/>`+
       `</filter>`;
   }
-  function targetOriginal(filterId='targetTonePreview') {
-    const t=library[state.target], {w}=dims(t);
-    const fDef = buildToneFilter(filterId, state.targetTone);
-    const defs = fDef ? `<defs>${fDef}</defs>` : '';
-    const art = backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,w);
-    return defs + (fDef ? `<g filter="url(#${filterId})">${art}</g>` : art);
-  }
-  function strokePaths(forPreview=false) {
-    if(!state.strokes||!state.strokes.length)return '';
-    return state.strokes.map(st=>{
+  function renderStrokes(list, forPreview=false) {
+    if(!list||!list.length)return '';
+    return list.map(st=>{
       const d=st.pts.map((p,i)=>(i?'L':'M')+p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' ');
       const color=forPreview?(st.mode==='erase'?'rgba(239,68,68,0.45)':'rgba(34,197,94,0.35)'):(st.mode==='erase'?'#000':'#fff');
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join('');
+  }
+  function targetMaskDefs(maskId, td) {
+    const strokes = state.targetStrokes || [];
+    if(!strokes.length) return '';
+    return `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${td.w}" height="${td.h}">`+
+      `<rect x="0" y="0" width="${td.w}" height="${td.h}" fill="white"/>`+
+      renderStrokes(strokes, false)+
+      `</mask>`;
+  }
+  function targetOriginal(filterId='targetTonePreview', applyMask=true) {
+    const t=library[state.target], td=dims(t);
+    const fDef = buildToneFilter(filterId, state.targetTone);
+    const maskId = filterId + 'Mask';
+    const mDef = applyMask ? targetMaskDefs(maskId, td) : '';
+    const defs = (fDef || mDef) ? `<defs>${fDef}${mDef}</defs>` : '';
+    const art = backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,td.w);
+    const maskedArt = mDef ? `<g mask="url(#${maskId})">${art}</g>` : art;
+    return defs + (fDef ? `<g filter="url(#${filterId})">${maskedArt}</g>` : maskedArt);
   }
   function maskOverlayMarkup(m) {
     const pts=[['n',m.cx,m.cy-m.ry],['e',m.cx+m.rx,m.cy],['s',m.cx,m.cy+m.ry],['w',m.cx-m.rx,m.cy]];
@@ -406,6 +439,7 @@
     const transform=`translate(${tcx+state.x} ${tcy+state.y}) rotate(${state.rotation}) scale(${state.scale}) translate(${-scx} ${-scy})`;
     const srcFilterDef=buildToneFilter('sourceToneComp', state.sourceTone);
     const tgtFilterDef=buildToneFilter('targetToneComp', state.targetTone);
+    const tgtMaskDef=targetMaskDefs('targetCompMask', td);
     const sourceLayer='<g'+(srcFilterDef?' filter="url(#sourceToneComp)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
     const m=state.mask, edge=state.feather;
 
@@ -427,14 +461,15 @@
       : '';
 
     const mw=sd.w*3, mh=sd.h*3;
-    const defs='<defs>'+srcFilterDef+tgtFilterDef+blurFilter+
+    const defs='<defs>'+srcFilterDef+tgtFilterDef+tgtMaskDef+blurFilter+
       `<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}">`+
       `<rect x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}" fill="black"/>`+
-      outerEllipse + coreEllipse + strokePaths(false)+
+      outerEllipse + coreEllipse + renderStrokes(state.strokes, false)+
       '</mask></defs>';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
     const targetBase = backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w);
-    const targetLayer = tgtFilterDef ? `<g filter="url(#targetToneComp)">${targetBase}</g>` : targetBase;
+    const targetMasked = tgtMaskDef ? `<g mask="url(#targetCompMask)">${targetBase}</g>` : targetBase;
+    const targetLayer = tgtFilterDef ? `<g filter="url(#targetToneComp)">${targetMasked}</g>` : targetMasked;
     return defs+targetLayer+'<g transform="'+
     transform+'" data-placement="true"><g mask="url(#cutoutMask)">'+sourceLayer+
     '</g></g>';
@@ -457,15 +492,16 @@
     $('targetView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     $('resultView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     const showHandles = state.overlay && category !== 'eraser';
-    const sourceOverlay = state.overlay ? (strokePaths(true) + (showHandles ? maskOverlayMarkup(state.mask) : '')) : '';
+    const sourceOverlay = state.overlay ? (renderStrokes(state.strokes, true) + (showHandles ? maskOverlayMarkup(state.mask) : '')) : '';
     const srcFilterDef = buildToneFilter('sourceTonePreview', state.sourceTone);
     const srcDefs = srcFilterDef ? `<defs>${srcFilterDef}</defs>` : '';
     const srcArt = backdrop(s)+flipItem(body(s)+head(s),state.sourceMirror,sd.w);
     $('sourceView').innerHTML = srcDefs + (srcFilterDef ? `<g filter="url(#sourceTonePreview)">${srcArt}</g>` : srcArt) + sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
-    $('targetView').innerHTML=targetOriginal('targetTonePreview');
-    $('resultView').innerHTML=state.mode==='original'?targetOriginal('targetToneResult'):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
-    M.ellipse(state.mask)+'</g>'+strokePaths(false):composite();
+    $('targetView').innerHTML=targetOriginal('targetTonePreview', true);
+    $('targetView').style.cursor=category==='eraser'?'crosshair':'default';
+    $('resultView').innerHTML=state.mode==='original'?targetOriginal('targetToneResult', true):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
+    M.ellipse(state.mask)+'</g>'+renderStrokes(state.strokes, false):composite();
     if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
     $('faceMode').setAttribute('aria-pressed',String(state.swapKind==='face'));
@@ -478,8 +514,8 @@
     updateRuler();
   }
 
-  // Pointer interaction (Dynamic Mask handles + Freehand Eraser brush on BOTH Source and Result).
-  const sourceView=$('sourceView'), resultView=$('resultView');
+  // Pointer interaction (Mask handles + Freehand Eraser brush on Source 01, Target 02, and Result 03).
+  const sourceView=$('sourceView'), targetView=$('targetView'), resultView=$('resultView');
   let brushing=null, maskDrag=null;
   function svgPoint(svgEl,e) {
     const p=svgEl.createSVGPoint();
@@ -499,11 +535,11 @@
     const ry=(dx*sin+dy*cos)/state.scale;
     return {x:rx+scx, y:ry+scy};
   }
-  function startBrush(targetSvg, pointFn, scaleFactor, e) {
+  function startBrush(targetSvg, strokeKey, pointFn, scaleFactor, e) {
     beginGesture();
     const p=pointFn(e);
     const stroke={mode:state.brushMode,size:state.brushSize/scaleFactor,pts:[[p.x,p.y],[p.x+0.1,p.y]]};
-    state.strokes=[...(state.strokes||[]),stroke];
+    state[strokeKey]=[...(state[strokeKey]||[]),stroke];
     brushing={id:e.pointerId,svg:targetSvg,pointFn,stroke};
     targetSvg.setPointerCapture(e.pointerId);
     e.stopImmediatePropagation();
@@ -512,7 +548,7 @@
   }
   sourceView.addEventListener('pointerdown',e=> {
     if(category==='eraser'&&e.button===0) {
-      startBrush(sourceView, ev=>svgPoint(sourceView,ev), 1, e);
+      startBrush(sourceView, 'strokes', ev=>svgPoint(sourceView,ev), 1, e);
       return;
     }
     const handle=e.target.getAttribute('data-handle');
@@ -546,10 +582,24 @@
     }
   },true);
 
+  targetView.addEventListener('pointerdown',e=> {
+    if(category==='eraser'&&e.button===0) {
+      startBrush(targetView, 'targetStrokes', ev=>svgPoint(targetView,ev), 1, e);
+    }
+  },true);
+  targetView.addEventListener('pointermove',e=> {
+    if(brushing&&brushing.id===e.pointerId&&brushing.svg===targetView) {
+      const p=brushing.pointFn(e);
+      brushing.stroke.pts.push([p.x,p.y]);
+      e.stopImmediatePropagation();
+      render();
+    }
+  },true);
+
   let placement=null;
   resultView.addEventListener('pointerdown',e=> {
     if(category==='eraser'&&state.mode==='composite'&&e.button===0) {
-      startBrush(resultView, resultToSourcePoint, state.scale, e);
+      startBrush(resultView, 'strokes', resultToSourcePoint, state.scale, e);
       return;
     }
     if(state.mode!=='composite'||!e.target.closest('[data-placement]')||e.button!==0)return;
@@ -586,6 +636,10 @@
       if(maskDrag&&maskDrag.id===e.pointerId)maskDrag=null;
       endGesture();
     });
+    targetView.addEventListener(event,e=> {
+      if(brushing&&brushing.id===e.pointerId)brushing=null;
+      endGesture();
+    });
   }
   window.addEventListener('pointerup',endGesture);
   window.addEventListener('pointercancel',endGesture);
@@ -601,7 +655,9 @@
     render();
   };
   $('mirrorTarget').onclick=()=> {
+    const td=dims(library[state.target]);
     state.targetMirror=!state.targetMirror;
+    if(state.targetStrokes)state.targetStrokes=state.targetStrokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[td.w-x,y])}));
     render();
   };
   $('overlay').onchange=e=> {
@@ -638,12 +694,12 @@
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
     [state.sourceTone,state.targetTone]=[state.targetTone,state.sourceTone];
+    [state.strokes,state.targetStrokes]=[state.targetStrokes||[],state.strokes||[]];
     const sd=dims(library[state.source]), td=dims(library[state.target]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
     state.scale = Number(Math.max(0.05, Math.min(3, td.w / sd.w)).toFixed(2));
     state.x = 0;
     state.y = 0;
-    state.strokes=[];
     render();
   };
 
