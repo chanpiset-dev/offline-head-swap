@@ -14,17 +14,14 @@
   const initial=()=>({
     source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',
     mask:preset('head',320,360),
-    targetMask:preset('head',320,360),
-    maskTarget:'source',
     feather:0,
-    targetFeather:0,
     toneTarget:'source',
     sourceTone:defaultTone(),
     targetTone:defaultTone(),
-    brushMode:'erase',brushSize:18,strokes:[],targetStrokes:[],
+    brushMode:'erase',brushSize:18,strokes:[],
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
-  let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false;
+  let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false, isFullscreen=false;
 
   // Undo and redo history.
   function undoState(from,to) {
@@ -54,6 +51,7 @@
     last=JSON.stringify(state);
     $('illUndo').disabled=!past.length;
     $('illRedo').disabled=!future.length;
+    syncFullscreenButtons();
   }
 
   // Character library and drawing helpers.
@@ -96,20 +94,13 @@
       if(id==='source') {
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
-      } else {
-        state.targetMask=preset(state.swapKind, art.w, art.h);
-        state.targetStrokes=[];
       }
       const sdNow = dims(library[state.source]), tdNow = dims(library[state.target]);
       state.scale = Number(Math.max(0.05, Math.min(3, tdNow.w / sdNow.w)).toFixed(2));
       state.x = 0;
       state.y = 0;
-      // Enable smooth automatic boundary fade when working with photos
       if(library[state.source].isRaster && state.feather === 0) {
         state.feather = 25;
-      }
-      if(library[state.target].isRaster && state.targetFeather === 0) {
-        state.targetFeather = 30;
       }
       status.textContent=`Imported: ${file.name} (${art.w}×${art.h})`;
       render();
@@ -118,41 +109,28 @@
     }
   };
 
-  // Editing control definitions (dynamic bounds adapt to active source/target mask).
+  // Editing control definitions.
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
   const isTone=k=>['brightness','contrast','saturation','warmth'].includes(k);
-  function activeMaskObj() {
-    if(state.maskTarget === 'target') {
-      if(!state.targetMask) {
-        const td = dims(library[state.target]);
-        state.targetMask = preset(state.swapKind, td.w, td.h);
-      }
-      return state.targetMask;
-    }
-    return state.mask;
-  }
   function activeToneObj() {
     const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
     if(!state[key]) state[key] = defaultTone();
     return state[key];
   }
   function getSliderDef(k) {
-    const activeChar = state.maskTarget === 'target' ? library[state.target] : library[state.source];
-    const mDim = dims(activeChar);
     const s = dims(library[state.source]);
     const t = dims(library[state.target]);
     const maxDim = Math.max(s.w, s.h, t.w, t.h);
     const defs = {
-      cx: ['cx','Mask X',0,mDim.w,1],
-      cy: ['cy','Mask Y',0,mDim.h,1],
-      rx: ['rx','Mask width',12,Math.round(mDim.w*0.65),1],
-      ry: ['ry','Mask height',12,Math.round(mDim.h*0.65),1],
+      cx: ['cx','Mask X',0,s.w,1],
+      cy: ['cy','Mask Y',0,s.h,1],
+      rx: ['rx','Mask width',12,Math.round(s.w*0.65),1],
+      ry: ['ry','Mask height',12,Math.round(s.h*0.65),1],
       scale: ['scale','Head scale',0.01,4,0.01],
       rotation: ['rotation','Rotation',-180,180,1],
       x: ['x','Placement X',-t.w,t.w,1],
       y: ['y','Placement Y',-t.h,t.h,1],
-      feather: ['feather','01 Edge fade',0,100,1],
-      targetFeather: ['targetFeather','02 Hair fade',0,100,1],
+      feather: ['feather','Edge fade',0,100,1],
       brightness: ['brightness','Brightness',50,150,1],
       contrast: ['contrast','Contrast',50,150,1],
       saturation: ['saturation','Saturation',0,200,1],
@@ -162,16 +140,16 @@
     return defs[k];
   }
   function get(k) {
-    if(isMask(k)) return activeMaskObj()[k];
+    if(isMask(k)) return state.mask[k];
     if(isTone(k)) return activeToneObj()[k];
     return state[k] ?? 0;
   }
-  function normalizeMaskFor(m, charObj) {
-    const d = dims(charObj);
-    const rx = Math.max(12, Math.min(Math.round(d.w * 0.65), Math.round(m.rx)));
-    const ry = Math.max(12, Math.min(Math.round(d.h * 0.65), Math.round(m.ry)));
-    const cx = Math.max(0, Math.min(d.w, Math.round(m.cx)));
-    const cy = Math.max(0, Math.min(d.h, Math.round(m.cy)));
+  function normalizeMask(m) {
+    const s = dims(library[state.source]);
+    const rx = Math.max(12, Math.min(Math.round(s.w * 0.65), Math.round(m.rx)));
+    const ry = Math.max(12, Math.min(Math.round(s.h * 0.65), Math.round(m.ry)));
+    const cx = Math.max(0, Math.min(s.w, Math.round(m.cx)));
+    const cy = Math.max(0, Math.min(s.h, Math.round(m.cy)));
     return { cx, cy, rx, ry };
   }
 
@@ -186,10 +164,6 @@
         const s=dims(library[state.source]);
         state.mask=preset(state.swapKind, s.w, s.h);
         state.strokes=[];
-      } else {
-        const t=dims(library[state.target]);
-        state.targetMask=preset(state.swapKind, t.w, t.h);
-        state.targetStrokes=[];
       }
       $(id+'ImportStatus').textContent='';
       render();
@@ -199,18 +173,18 @@
     mask:['cx','cy','rx','ry'],
     eraser:['brushSize'],
     placement:['scale','rotation','x','y'],
-    blend:['feather','targetFeather','brightness','contrast','saturation','warmth']
+    blend:['feather','brightness','contrast','saturation','warmth']
   };
   let category='mask',selected='cx',rulerDrag=null;
   const glyph= {
     cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',
-    feather:'◐',targetFeather:'◑',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
+    feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
     brushSize:'●'
   };
   const definition=()=>getSliderDef(selected);
   function formatValue(k,v) {
     if(k==='scale')return Math.round(v*100)+'%';
-    if(['feather','targetFeather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
+    if(['feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
     if(k==='rotation')return Math.round(v)+'°';
     if(k==='warmth')return (v>0?'+':'')+Math.round(v);
     if(k==='brushSize')return Math.round(v)+'px';
@@ -218,9 +192,7 @@
   }
   function updateRuler() {
     const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');
-    let who = '';
-    if(isMask(k)) who = state.maskTarget === 'target' ? ' (Target 02)' : ' (Source 01)';
-    else if(isTone(k)) who = state.toneTarget === 'target' ? ' (Target 02)' : ' (Source 01)';
+    const who = isTone(k) ? (state.toneTarget === 'target' ? ' (Pic 2)' : ' (Pic 1)') : '';
     $('rulerLabel').textContent=label+who;
     $('rulerValue').textContent=formatValue(k,v);
     for(const [key,value] of [['min',min],['max',max],['now',v],['text',formatValue(k,v)]])r.setAttribute('aria-value'+key,String(value));
@@ -229,7 +201,6 @@
       if(b.dataset.key)b.setAttribute('aria-pressed',String(b.dataset.key===selected));
       if(b.dataset.brush)b.setAttribute('aria-pressed',String(b.dataset.brush===state.brushMode));
       if(b.dataset.toneTarget)b.setAttribute('aria-pressed',String(b.dataset.toneTarget===state.toneTarget));
-      if(b.dataset.maskTarget)b.setAttribute('aria-pressed',String(b.dataset.maskTarget===state.maskTarget));
     }
   }
   function ensureEraserTab() {
@@ -246,23 +217,6 @@
     category=next;
     selected=categories[next][0];
     $('toolStrip').replaceChildren();
-    if(next==='mask') {
-      for(const [mKey,label,sym] of [['source','01 Source','01'],['target','02 Target','02']]) {
-        const b=document.createElement('button'),icon=document.createElement('span');
-        b.type='button';
-        b.dataset.maskTarget=mKey;
-        b.className='tool-button';
-        icon.className='tool-symbol';
-        icon.textContent=sym;
-        icon.setAttribute('aria-hidden','true');
-        b.append(icon,document.createTextNode(label));
-        b.onclick=()=> {
-          state.maskTarget=mKey;
-          updateRuler();
-        };
-        $('toolStrip').append(b);
-      }
-    }
     if(next==='eraser') {
       for(const [modeKey,label,sym] of [['erase','Erase','⌫'],['restore','Restore','✎']]) {
         const b=document.createElement('button'),icon=document.createElement('span');
@@ -279,40 +233,24 @@
         };
         $('toolStrip').append(b);
       }
-      const clearSrcBtn=document.createElement('button'),icon1=document.createElement('span');
-      clearSrcBtn.type='button';
-      clearSrcBtn.className='tool-button';
-      icon1.className='tool-symbol';
-      icon1.textContent='↺';
-      icon1.setAttribute('aria-hidden','true');
-      clearSrcBtn.append(icon1,document.createTextNode('Clear 01'));
-      clearSrcBtn.onclick=()=> {
+      const clearBtn=document.createElement('button'),icon=document.createElement('span');
+      clearBtn.type='button';
+      clearBtn.className='tool-button';
+      icon.className='tool-symbol';
+      icon.textContent='↺';
+      icon.setAttribute('aria-hidden','true');
+      clearBtn.append(icon,document.createTextNode('Clear strokes'));
+      clearBtn.onclick=()=> {
         if(!state.strokes?.length)return;
         beginGesture();
         state.strokes=[];
         endGesture();
         render();
       };
-      $('toolStrip').append(clearSrcBtn);
-
-      const clearTgtBtn=document.createElement('button'),icon2=document.createElement('span');
-      clearTgtBtn.type='button';
-      clearTgtBtn.className='tool-button';
-      icon2.className='tool-symbol';
-      icon2.textContent='↺';
-      icon2.setAttribute('aria-hidden','true');
-      clearTgtBtn.append(icon2,document.createTextNode('Clear 02'));
-      clearTgtBtn.onclick=()=> {
-        if(!state.targetStrokes?.length)return;
-        beginGesture();
-        state.targetStrokes=[];
-        endGesture();
-        render();
-      };
-      $('toolStrip').append(clearTgtBtn);
+      $('toolStrip').append(clearBtn);
     }
     if(next==='blend') {
-      for(const [tKey,label,sym] of [['source','01 Source','01'],['target','02 Target','02']]) {
+      for(const [tKey,label,sym] of [['source','Pic 1','01'],['target','Pic 2','02']]) {
         const b=document.createElement('button'),icon=document.createElement('span');
         b.type='button';
         b.dataset.toneTarget=tKey;
@@ -368,11 +306,7 @@
     const [, ,min,max,step]=getSliderDef(k);
     const v=Number(Math.max(min,Math.min(max,Math.round(value/step)*step)).toFixed(2));
     if(isMask(k)) {
-      if(state.maskTarget === 'target') {
-        state.targetMask = normalizeMaskFor({...activeMaskObj(), [k]: v}, library[state.target]);
-      } else {
-        state.mask = normalizeMaskFor({...state.mask, [k]: v}, library[state.source]);
-      }
+      state.mask = normalizeMask({...state.mask, [k]: v});
     } else if(isTone(k)) {
       const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
       state[key] = { ...activeToneObj(), [k]: v };
@@ -416,13 +350,205 @@
     if(tab)tab.onclick=()=>tools(key);
   }
 
+  // --- FULL-SCREEN IPHONE-STYLE STUDIO MODE FOR PIC 3 (03 / RESULT) ---
+  function injectFullscreenStyles() {
+    if($('fsStudioStyle'))return;
+    const style=document.createElement('style');
+    style.id='fsStudioStyle';
+    style.textContent=`
+      body.fs-result-mode {
+        overflow: hidden !important;
+        background: #000 !important;
+      }
+      body.fs-result-mode #resultSection {
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 9990 !important;
+        width: 100vw !important;
+        height: 100dvh !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        border: none !important;
+        border-radius: 0 !important;
+        background: #000 !important;
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: space-between !important;
+      }
+      body.fs-result-mode #resultSection .panel-top,
+      body.fs-result-mode #resultSection .panel-footer {
+        display: none !important;
+      }
+      body.fs-result-mode #resultView {
+        position: absolute !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        max-height: none !important;
+        padding: 56px 8px 235px 8px !important;
+        box-sizing: border-box !important;
+        background: #000 !important;
+        border: none !important;
+        border-radius: 0 !important;
+      }
+      #fsTopBar {
+        display: none;
+      }
+      body.fs-result-mode #fsTopBar {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 10001;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: max(10px, env(safe-area-inset-top)) 14px 10px 14px;
+        background: linear-gradient(to bottom, rgba(0,0,0,0.88), rgba(0,0,0,0));
+        color: #fff;
+      }
+      #fsTopBar button {
+        background: rgba(30, 41, 59, 0.85);
+        color: #f8fafc;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        border-radius: 999px;
+        padding: 7px 14px;
+        font-size: 13px;
+        font-weight: 600;
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+      }
+      #fsTopBar button.primary {
+        background: #facc15;
+        color: #090d16;
+        border-color: #facc15;
+      }
+      body.fs-result-mode .settings {
+        position: fixed !important;
+        left: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        z-index: 10000 !important;
+        margin: 0 !important;
+        padding: 10px 14px max(12px, env(safe-area-inset-bottom)) 14px !important;
+        background: rgba(12, 16, 24, 0.86) !important;
+        backdrop-filter: blur(18px) !important;
+        -webkit-backdrop-filter: blur(18px) !important;
+        border-top: 1px solid rgba(255,255,255,0.12) !important;
+        border-radius: 18px 18px 0 0 !important;
+        max-height: 44dvh !important;
+        overflow-y: auto !important;
+      }
+      body.fs-result-mode .settings > h2,
+      body.fs-result-mode .settings > .ruler-help,
+      body.fs-result-mode .settings > label,
+      body.fs-result-mode .settings > p:last-child {
+        display: none !important;
+      }
+      body.fs-result-mode .settings .swap-tabs {
+        margin-bottom: 8px !important;
+      }
+      body.fs-result-mode .settings .tool-strip {
+        margin-bottom: 8px !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        -webkit-overflow-scrolling: touch !important;
+        padding-bottom: 2px !important;
+      }
+      body.fs-result-mode .settings .tool-button {
+        flex: 0 0 auto !important;
+        padding: 6px 10px !important;
+        font-size: 12px !important;
+      }
+      body.fs-result-mode .settings .edit-ruler {
+        height: 40px !important;
+      }
+      .fs-expand-btn {
+        background: #1e293b;
+        color: #6ee7b7;
+        border: 1px solid rgba(110, 231, 183, 0.4);
+        border-radius: 8px;
+        padding: 6px 11px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function setupFullscreenUI() {
+    injectFullscreenStyles();
+    const resultSection = $('resultView')?.closest('section');
+    if(resultSection) resultSection.id = 'resultSection';
+
+    const resultTop = resultSection?.querySelector('.panel-top');
+    if(resultTop && !$('enterFsBtn')) {
+      const btn = document.createElement('button');
+      btn.id = 'enterFsBtn';
+      btn.type = 'button';
+      btn.className = 'fs-expand-btn';
+      btn.textContent = '⛶ Full Screen Edit';
+      btn.onclick = () => toggleFullscreen(true);
+      resultTop.appendChild(btn);
+    }
+
+    if(!$('fsTopBar')) {
+      const bar = document.createElement('div');
+      bar.id = 'fsTopBar';
+      bar.innerHTML = `
+        <button type="button" id="fsDoneBtn">Done</button>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" id="fsUndoBtn" disabled>Undo</button>
+          <button type="button" id="fsRedoBtn" disabled>Redo</button>
+          <button type="button" id="fsModeBtn">Original</button>
+        </div>
+        <button type="button" id="fsSaveBtn" class="primary">Save</button>
+      `;
+      document.body.appendChild(bar);
+      $('fsDoneBtn').onclick = () => toggleFullscreen(false);
+      $('fsUndoBtn').onclick = () => undoState(past, future);
+      $('fsRedoBtn').onclick = () => undoState(future, past);
+      $('fsModeBtn').onpointerdown = () => {
+        if(state.mode === 'composite') {
+          state.mode = 'original';
+          render();
+        }
+      };
+      const restoreComp = () => {
+        if(state.mode === 'original') {
+          state.mode = 'composite';
+          render();
+        }
+      };
+      $('fsModeBtn').onpointerup = restoreComp;
+      $('fsModeBtn').onpointercancel = restoreComp;
+      $('fsSaveBtn').onclick = () => $('save').click();
+    }
+  }
+
+  function syncFullscreenButtons() {
+    if($('fsUndoBtn')) $('fsUndoBtn').disabled = !past.length;
+    if($('fsRedoBtn')) $('fsRedoBtn').disabled = !future.length;
+  }
+
+  function toggleFullscreen(force) {
+    isFullscreen = typeof force === 'boolean' ? force : !isFullscreen;
+    document.body.classList.toggle('fs-result-mode', isFullscreen);
+    if(isFullscreen && state.mode !== 'composite') {
+      state.mode = 'composite';
+    }
+    syncFullscreenButtons();
+    render();
+  }
+
   // Compositing mode and preview rendering.
   function setKind(kind) {
     if(state.swapKind===kind)return;
     const s=dims(library[state.source]), t=dims(library[state.target]);
     state.swapKind=kind;
     state.mask=preset(kind, s.w, s.h);
-    state.targetMask=preset(kind, t.w, t.h);
     state.x=0;
     state.y=0;
     state.rotation=0;
@@ -456,191 +582,22 @@
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join('');
   }
-  // Outward Wall-Pixel Inpainting for 02 Target: samples clean wall pixels OUTSIDE the blue mask and extends them inward
-  let targetInpaintCache = { key: '', url: null };
-  let inpaintTimer = null;
-
-  function extractCharDataUrl(charObj) {
-    const m = (charObj.head || '').match(/href="([^"]+)"/);
-    return m ? m[1] : null;
-  }
-
-  function refreshTargetInpaint() {
-    const t = library[state.target];
-    const tFade = state.targetFeather ?? 0;
-    const strokes = state.targetStrokes || [];
-    if(!t.isRaster || (tFade <= 0 && !strokes.length)) {
-      targetInpaintCache = { key: '', url: null };
-      return;
-    }
-    const td = dims(t);
-    const tm = state.targetMask || preset(state.swapKind, td.w, td.h);
-    const key = JSON.stringify({ id: state.target, tm, tFade, strokes });
-    if(targetInpaintCache.key === key) return;
-
-    const url = extractCharDataUrl(t);
-    if(!url) return;
-    const img = new Image();
-    img.onload = () => {
-      // Work at fast proxy resolution (max 420px) for instant interactive updates
-      const scale = Math.min(1, 420 / Math.max(td.w, td.h));
-      const w = Math.max(24, Math.round(td.w * scale));
-      const h = Math.max(24, Math.round(td.h * scale));
-      const c = document.createElement('canvas');
-      c.width = w; c.height = h;
-      const ctx = c.getContext('2d');
-      ctx.drawImage(img, 0, 0, w, h);
-      const imgData = ctx.getImageData(0, 0, w, h);
-      const d = imgData.data;
-
-      // Build alpha mask of region to remove (1 = erase/inpaint, 0 = keep original)
-      const maskCanvas = document.createElement('canvas');
-      maskCanvas.width = w; maskCanvas.height = h;
-      const mCtx = maskCanvas.getContext('2d');
-      const cx = tm.cx * scale, cy = tm.cy * scale;
-      const rx = tm.rx * scale, ry = tm.ry * scale;
-      const blurPx = Math.max(2, (tFade / 100) * Math.min(rx, ry) * 0.35);
-
-      mCtx.filter = `blur(${blurPx.toFixed(1)}px)`;
-      if(tFade > 0) {
-        mCtx.fillStyle = `rgba(255,255,255,${Math.min(1, tFade / 25).toFixed(2)})`;
-        mCtx.beginPath();
-        mCtx.ellipse(cx, cy, rx * 0.92, ry * 0.92, 0, 0, Math.PI * 2);
-        mCtx.fill();
-      }
-      if(strokes.length) {
-        mCtx.lineCap = 'round';
-        mCtx.lineJoin = 'round';
-        for(const st of strokes) {
-          if(st.mode !== 'erase') continue;
-          mCtx.strokeStyle = 'rgba(255,255,255,1)';
-          mCtx.lineWidth = Math.max(2, st.size * scale);
-          mCtx.beginPath();
-          st.pts.forEach((p, idx) => {
-            if(idx === 0) mCtx.moveTo(p[0]*scale, p[1]*scale);
-            else mCtx.lineTo(p[0]*scale, p[1]*scale);
-          });
-          mCtx.stroke();
-        }
-      }
-      // Restore strokes punch holes back in the erase mask
-      mCtx.filter = 'none';
-      mCtx.globalCompositeOperation = 'destination-out';
-      for(const st of strokes) {
-        if(st.mode !== 'restore') continue;
-        mCtx.strokeStyle = 'rgba(255,255,255,1)';
-        mCtx.lineWidth = Math.max(2, st.size * scale);
-        mCtx.beginPath();
-        st.pts.forEach((p, idx) => {
-          if(idx === 0) mCtx.moveTo(p[0]*scale, p[1]*scale);
-          else mCtx.lineTo(p[0]*scale, p[1]*scale);
-        });
-        mCtx.stroke();
-      }
-
-      const mData = mCtx.getImageData(0, 0, w, h).data;
-      const hole = new Uint8Array(w * h);
-      for(let i = 0; i < w * h; i++) {
-        if(mData[i * 4 + 3] > 20) hole[i] = 1;
-      }
-
-      // Iterative inward diffusion from clean boundary pixels (zero hair color bleeding!)
-      const out = new Uint8ClampedArray(d);
-      let remaining = 1, passes = 0;
-      const maxPasses = Math.max(w, h);
-      while(remaining > 0 && passes < maxPasses) {
-        remaining = 0;
-        passes++;
-        const nextHole = new Uint8Array(hole);
-        for(let y = 1; y < h - 1; y++) {
-          for(let x = 1; x < w - 1; x++) {
-            const idx = y * w + x;
-            if(!hole[idx]) continue;
-            let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
-            // Weight horizontal neighbors slightly higher to preserve vertical wall/door lines
-            const dirs = [[-1,0,2],[1,0,2],[0,-1,1],[0,1,1],[-1,-1,1],[1,-1,1],[-1,1,1],[1,1,1]];
-            for(const [dx, dy, wt] of dirs) {
-              const nIdx = (y + dy) * w + (x + dx);
-              if(!hole[nIdx]) {
-                const p = nIdx * 4;
-                rSum += out[p] * wt;
-                gSum += out[p+1] * wt;
-                bSum += out[p+2] * wt;
-                wSum += wt;
-              }
-            }
-            if(wSum > 0) {
-              const p = idx * 4;
-              out[p] = rSum / wSum;
-              out[p+1] = gSum / wSum;
-              out[p+2] = bSum / wSum;
-              nextHole[idx] = 0;
-            } else {
-              remaining++;
-            }
-          }
-        }
-        hole.set(nextHole);
-      }
-
-      // Blend inpainted wall patch smoothly with original image using the feathered alpha mask
-      for(let i = 0; i < w * h; i++) {
-        const alpha = mData[i * 4 + 3] / 255;
-        if(alpha > 0) {
-          const p = i * 4;
-          // Add subtle natural sensor grain (+/- 2) so inpainted wall isn't plasticky
-          const grain = ((Math.sin(i * 12.9898) * 43758.5453) % 1 - 0.5) * 3.5;
-          d[p]   = Math.max(0, Math.min(255, d[p]   * (1 - alpha) + (out[p]   + grain) * alpha));
-          d[p+1] = Math.max(0, Math.min(255, d[p+1] * (1 - alpha) + (out[p+1] + grain) * alpha));
-          d[p+2] = Math.max(0, Math.min(255, d[p+2] * (1 - alpha) + (out[p+2] + grain) * alpha));
-        }
-      }
-      ctx.putImageData(imgData, 0, 0);
-      targetInpaintCache = { key, url: c.toDataURL('image/png') };
-      render();
-    };
-    img.src = url;
-  }
-
-  function scheduleInpaint() {
-    clearTimeout(inpaintTimer);
-    inpaintTimer = setTimeout(refreshTargetInpaint, 40);
-  }
-
-  function renderTargetLayer(prefix, showUi=false) {
+  // Clean, instant Target 02 renderer.
+  function renderTargetLayer(prefix) {
     const t=library[state.target], td=dims(t);
     const fDef = buildToneFilter(prefix+'Tone', state.targetTone);
     const defs = fDef ? `<defs>${fDef}</defs>` : '';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
-
-    const tFade = state.targetFeather ?? 0;
-    const strokes = state.targetStrokes || [];
-    if(t.isRaster && (tFade > 0 || strokes.length > 0)) {
-      scheduleInpaint();
-    }
-
-    let baseArt;
-    if(t.isRaster && targetInpaintCache.url && (tFade > 0 || strokes.length > 0)) {
-      const imgTag = `<image href="${targetInpaintCache.url}" width="${td.w}" height="${td.h}" preserveAspectRatio="xMidYMid meet"/>`;
-      baseArt = backdrop(t) + flipItem(imgTag, state.targetMirror, td.w);
-    } else {
-      baseArt = backdrop(t) + flipItem(body(t) + (keepTargetHead ? head(t) : ''), state.targetMirror, td.w);
-    }
-
+    const baseArt = backdrop(t) + flipItem(body(t) + (keepTargetHead ? head(t) : ''), state.targetMirror, td.w);
     const graded = fDef ? `<g filter="url(#${prefix}Tone)">${baseArt}</g>` : baseArt;
-    const tm = state.targetMask || preset(state.swapKind, td.w, td.h);
-    const overlay = showUi && state.overlay
-      ? renderStrokes(state.targetStrokes, true) + (category !== 'eraser' ? maskOverlayMarkup(tm, td, '#38bdf8', 'target') : '')
-      : '';
-    return defs + graded + overlay;
+    return defs + graded;
   }
   function maskOverlayMarkup(m, d, strokeColor='#6ee7b7', targetTag='source') {
     const pts=[['n',m.cx,m.cy-m.ry],['e',m.cx+m.rx,m.cy],['s',m.cx,m.cy+m.ry],['w',m.cx-m.rx,m.cy]];
     const isTouch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
     const r = Math.max(isTouch ? 12 : 6, Math.round(Math.min(d.w, d.h) * (isTouch ? 0.036 : 0.02)));
     const hitR = r * 2.2;
-    const fill = strokeColor === '#38bdf8' ? 'rgba(56,189,248,.12)' : 'rgba(110,231,183,.14)';
-    return `<g data-mask-ui="${targetTag}"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="${fill}" stroke="${strokeColor}" stroke-width="${Math.max(2, r*0.25)}" stroke-dasharray="6 4" data-handle="move" data-mask-owner="${targetTag}" style="cursor:move"/>`+
+    return `<g data-mask-ui="${targetTag}"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="rgba(110,231,183,.14)" stroke="${strokeColor}" stroke-width="${Math.max(2, r*0.25)}" stroke-dasharray="6 4" data-handle="move" data-mask-owner="${targetTag}" style="cursor:move"/>`+
       pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${hitR}" fill="transparent" data-handle="${h}" data-mask-owner="${targetTag}"/><circle cx="${x}" cy="${y}" r="${r}" fill="${strokeColor}" stroke="#081018" stroke-width="${Math.max(2, r*0.25)}" data-handle="${h}" data-mask-owner="${targetTag}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
   }
   function composite() {
@@ -676,7 +633,7 @@
       `<rect x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}" fill="black"/>`+
       outerEllipse + coreEllipse + renderStrokes(state.strokes, false)+
       '</mask></defs>';
-    const targetLayer = renderTargetLayer('compTgt', false);
+    const targetLayer = renderTargetLayer('compTgt');
     return defs+targetLayer+'<g transform="'+
     transform+'" data-placement="true"><g mask="url(#cutoutMask)">'+sourceLayer+
     '</g></g>';
@@ -691,6 +648,7 @@
     last=now;
     $('illUndo').disabled=!past.length;
     $('illRedo').disabled=!future.length;
+    syncFullscreenButtons();
     const s=library[state.source], t=library[state.target];
     const sd=dims(s), td=dims(t);
     $('source').value=state.source;
@@ -706,10 +664,9 @@
     $('sourceView').innerHTML = srcDefs + (srcFilterDef ? `<g filter="url(#sourceTonePreview)">${srcArt}</g>` : srcArt) + sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
     $('sourceView').style.touchAction='none';
-    $('targetView').innerHTML=renderTargetLayer('prevTgt', true);
-    $('targetView').style.cursor=category==='eraser'?'crosshair':'default';
-    $('targetView').style.touchAction='none';
-    $('resultView').innerHTML=state.mode==='original'?renderTargetLayer('resOrigTgt', false):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
+    $('targetView').innerHTML=renderTargetLayer('prevTgt');
+    $('targetView').style.touchAction='pan-y';
+    $('resultView').innerHTML=state.mode==='original'?renderTargetLayer('resOrigTgt'):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
     M.ellipse(state.mask)+'</g>'+renderStrokes(state.strokes, false):composite();
     if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
@@ -724,8 +681,8 @@
     updateRuler();
   }
 
-  // Pointer interaction (Mask handles + Freehand Eraser brush on Source 01, Target 02, and Result 03).
-  const sourceView=$('sourceView'), targetView=$('targetView'), resultView=$('resultView');
+  // Pointer interaction (Mask handles on Source 01 + Freehand Eraser brush & placement on Result 03).
+  const sourceView=$('sourceView'), resultView=$('resultView');
   let brushing=null, maskDrag=null;
   function svgPoint(svgEl,e) {
     const p=svgEl.createSVGPoint();
@@ -764,9 +721,8 @@
     const handle=e.target.getAttribute('data-handle');
     if(handle&&e.button===0) {
       beginGesture();
-      state.maskTarget='source';
       const p=svgPoint(sourceView,e);
-      maskDrag={id:e.pointerId,owner:'source',svg:sourceView,handle,x:p.x,y:p.y,orig:{...state.mask}};
+      maskDrag={id:e.pointerId,svg:sourceView,handle,x:p.x,y:p.y,orig:{...state.mask}};
       sourceView.setPointerCapture(e.pointerId);
       e.preventDefault();
     }
@@ -779,7 +735,7 @@
       render();
       return;
     }
-    if(maskDrag&&maskDrag.id===e.pointerId&&maskDrag.owner==='source') {
+    if(maskDrag&&maskDrag.id===e.pointerId) {
       const p=svgPoint(sourceView,e);
       const dx=p.x-maskDrag.x, dy=p.y-maskDrag.y, o=maskDrag.orig;
       const next={...o};
@@ -788,46 +744,7 @@
       if(maskDrag.handle==='w')next.rx=Math.abs(o.rx-dx);
       if(maskDrag.handle==='s')next.ry=Math.abs(o.ry+dy);
       if(maskDrag.handle==='n')next.ry=Math.abs(o.ry-dy);
-      state.mask=normalizeMaskFor(next, library[state.source]);
-      render();
-    }
-  },true);
-
-  targetView.addEventListener('pointerdown',e=> {
-    if(category==='eraser'&&e.button===0) {
-      startBrush(targetView, 'targetStrokes', ev=>svgPoint(targetView,ev), 1, e);
-      return;
-    }
-    const handle=e.target.getAttribute('data-handle');
-    if(handle&&e.button===0) {
-      beginGesture();
-      state.maskTarget='target';
-      const td=dims(library[state.target]);
-      const cur=state.targetMask || preset(state.swapKind, td.w, td.h);
-      const p=svgPoint(targetView,e);
-      maskDrag={id:e.pointerId,owner:'target',svg:targetView,handle,x:p.x,y:p.y,orig:{...cur}};
-      targetView.setPointerCapture(e.pointerId);
-      e.preventDefault();
-    }
-  },true);
-  targetView.addEventListener('pointermove',e=> {
-    if(brushing&&brushing.id===e.pointerId&&brushing.svg===targetView) {
-      const p=brushing.pointFn(e);
-      brushing.stroke.pts.push([p.x,p.y]);
-      e.stopImmediatePropagation();
-      render();
-      return;
-    }
-    if(maskDrag&&maskDrag.id===e.pointerId&&maskDrag.owner==='target') {
-      const p=svgPoint(targetView,e);
-      const dx=p.x-maskDrag.x, dy=p.y-maskDrag.y, o=maskDrag.orig;
-      const next={...o};
-      if(maskDrag.handle==='move'){next.cx=o.cx+dx;next.cy=o.cy+dy;}
-      if(maskDrag.handle==='e')next.rx=Math.abs(o.rx+dx);
-      if(maskDrag.handle==='w')next.rx=Math.abs(o.rx-dx);
-      if(maskDrag.handle==='s')next.ry=Math.abs(o.ry+dy);
-      if(maskDrag.handle==='n')next.ry=Math.abs(o.ry-dy);
-      state.targetMask=normalizeMaskFor(next, library[state.target]);
+      state.mask=normalizeMask(next);
       render();
     }
   },true);
@@ -838,7 +755,8 @@
       startBrush(resultView, 'strokes', resultToSourcePoint, state.scale, e);
       return;
     }
-    if(state.mode!=='composite'||!e.target.closest('[data-placement]')||e.button!==0)return;
+    if(state.mode!=='composite'||e.button!==0)return;
+    if(!isFullscreen && !e.target.closest('[data-placement]'))return;
     beginGesture();
     const p=svgPoint(resultView,e);
     placement= {
@@ -878,11 +796,6 @@
       if(maskDrag&&maskDrag.id===e.pointerId)maskDrag=null;
       endGesture();
     });
-    targetView.addEventListener(event,e=> {
-      if(brushing&&brushing.id===e.pointerId)brushing=null;
-      if(maskDrag&&maskDrag.id===e.pointerId)maskDrag=null;
-      endGesture();
-    });
   }
   window.addEventListener('pointerup',endGesture);
   window.addEventListener('pointercancel',endGesture);
@@ -898,10 +811,7 @@
     render();
   };
   $('mirrorTarget').onclick=()=> {
-    const td=dims(library[state.target]);
     state.targetMirror=!state.targetMirror;
-    if(state.targetMask)state.targetMask.cx=td.w-state.targetMask.cx;
-    if(state.targetStrokes)state.targetStrokes=state.targetStrokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[td.w-x,y])}));
     render();
   };
   $('overlay').onchange=e=> {
@@ -917,11 +827,9 @@
     render();
   };
   $('resetMask').onclick=()=> {
-    const sd=dims(library[state.source]), td=dims(library[state.target]);
+    const sd=dims(library[state.source]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
-    state.targetMask=preset(state.swapKind, td.w, td.h);
     state.strokes=[];
-    state.targetStrokes=[];
     render();
   };
   $('reset').onclick=()=> {
@@ -940,10 +848,9 @@
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
     [state.sourceTone,state.targetTone]=[state.targetTone,state.sourceTone];
-    [state.strokes,state.targetStrokes]=[state.targetStrokes||[],state.strokes||[]];
     const sd=dims(library[state.source]), td=dims(library[state.target]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
-    state.targetMask=preset(state.swapKind, td.w, td.h);
+    state.strokes=[];
     state.scale = Number(Math.max(0.05, Math.min(3, td.w / sd.w)).toFixed(2));
     state.x = 0;
     state.y = 0;
@@ -987,6 +894,7 @@
   };
 
   // Initialize the interface.
+  setupFullscreenUI();
   ensureEraserTab();
   tools('mask');
   render();
