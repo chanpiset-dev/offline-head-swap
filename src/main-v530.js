@@ -1470,21 +1470,56 @@
     render();
   };
 
-  // --- NATIVE 2D CANVAS PNG EXPORTER (Bypasses Safari SVG blob: URL blocking) ---
-  function toneToCanvasFilter(tone, softness=0) {
+  // --- PIXEL-EXACT 2D CANVAS COLOR GRADING & PNG EXPORTER (iOS Safari Compatible) ---
+  function applyPixelToneAndSoftness(canvas, tone, softness=0) {
     const t = tone || defaultTone();
-    const b = t.brightness ?? 100;
-    const c = t.contrast ?? 100;
-    const sat = t.saturation ?? 100;
-    const w = t.warmth ?? 0;
-    const parts = [];
-    if(b !== 100) parts.push(`brightness(${b}%)`);
-    if(c !== 100) parts.push(`contrast(${c}%)`);
-    if(sat !== 100) parts.push(`saturate(${sat}%)`);
-    if(w > 0) parts.push(`sepia(${Math.min(45, Math.round(w * 0.7))}%)`);
-    if(w < 0) parts.push(`hue-rotate(${Math.round(w * 0.35)}deg)`);
-    if(softness > 0) parts.push(`blur(${((softness / 100) * 1.1).toFixed(2)}px)`);
-    return parts.length ? parts.join(' ') : 'none';
+    const b = (t.brightness ?? 100) / 100;
+    const c = (t.contrast ?? 100) / 100;
+    const sat = (t.saturation ?? 100) / 100;
+    const w = (t.warmth ?? 0) / 100;
+    const hasTone = !(b === 1 && c === 1 && sat === 1 && w === 0);
+
+    if(hasTone) {
+      const ctx = canvas.getContext('2d');
+      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const d = imgData.data;
+      const rSlope = b * c * (1 + w * 0.35);
+      const gSlope = b * c * (1 + w * 0.1);
+      const bSlope = b * c * (1 - w * 0.4);
+      const intercept = 255 * 0.5 * (1 - c);
+
+      for(let i = 0; i < d.length; i += 4) {
+        if(d[i + 3] === 0) continue;
+        let r = d[i] * rSlope + intercept;
+        let g = d[i + 1] * gSlope + intercept;
+        let bl = d[i + 2] * bSlope + intercept;
+
+        if(sat !== 1) {
+          const lum = 0.2126 * r + 0.7152 * g + 0.0722 * bl;
+          r = lum + (r - lum) * sat;
+          g = lum + (g - lum) * sat;
+          bl = lum + (bl - lum) * sat;
+        }
+        d[i] = r < 0 ? 0 : r > 255 ? 255 : r;
+        d[i + 1] = g < 0 ? 0 : g > 255 ? 255 : g;
+        d[i + 2] = bl < 0 ? 0 : bl > 255 ? 255 : bl;
+      }
+      ctx.putImageData(imgData, 0, 0);
+    }
+
+    if(softness > 0) {
+      const factor = Math.max(0.35, 1 - (softness / 100) * 0.45);
+      const sw = Math.max(8, Math.round(canvas.width * factor));
+      const sh = Math.max(8, Math.round(canvas.height * factor));
+      const tmp = document.createElement('canvas');
+      tmp.width = sw;
+      tmp.height = sh;
+      const tCtx = tmp.getContext('2d');
+      tCtx.drawImage(canvas, 0, 0, sw, sh);
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(tmp, 0, 0, canvas.width, canvas.height);
+    }
   }
 
   async function renderCharacterToCanvas(charObj, w, h, mirror, tone, softness, includeBody) {
@@ -1492,7 +1527,6 @@
     c.width = w;
     c.height = h;
     const ctx = c.getContext('2d');
-    ctx.filter = toneToCanvasFilter(tone, softness);
 
     if(charObj.isRaster) {
       const img = await loadImageElement(extractImageUrl(charObj));
@@ -1505,10 +1539,10 @@
         ctx.drawImage(img, 0, 0, w, h);
         ctx.restore();
       }
+      applyPixelToneAndSoftness(c, tone, softness);
       return c;
     }
 
-    // Fallback for built-in vector characters (uses data: URL so Safari renders SVG cleanly)
     const d = dims(charObj);
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${d.w} ${d.h}">` +
       (includeBody ? backdrop(charObj) : '') +
@@ -1517,6 +1551,7 @@
     const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
     const im = await loadImageElement(dataUrl);
     if(im) ctx.drawImage(im, 0, 0, w, h);
+    applyPixelToneAndSoftness(c, tone, softness);
     return c;
   }
 
@@ -1537,7 +1572,7 @@
       outCanvas.height = outH;
       const ctx = outCanvas.getContext('2d');
 
-      // 1. Draw Target (Pic 2)
+      // 1. Draw Target (Pic 2) with pixel-accurate tone grading
       const tgtCanvas = await renderCharacterToCanvas(tObj, outW, outH, state.targetMirror, state.targetTone, 0, true);
       ctx.drawImage(tgtCanvas, 0, 0, outW, outH);
 
@@ -1547,14 +1582,12 @@
         tintMask.width = outW;
         tintMask.height = outH;
         const mCtx = tintMask.getContext('2d');
-        const featherPx = Math.max(4, Math.round(Math.min(outW, outH) * 0.006));
-        mCtx.filter = `blur(${featherPx}px)`;
         mCtx.lineCap = 'round';
         mCtx.lineJoin = 'round';
         for(const st of state.hairTintStrokes) {
           if(!st.pts || !st.pts.length) continue;
           mCtx.globalCompositeOperation = st.mode === 'untint' ? 'destination-out' : 'source-over';
-          mCtx.strokeStyle = '#ffffff';
+          mCtx.strokeStyle = 'rgba(255,255,255,0.85)';
           mCtx.lineWidth = st.size * scaleX;
           mCtx.beginPath();
           st.pts.forEach((p, i) => {
@@ -1563,6 +1596,7 @@
           });
           mCtx.stroke();
         }
+        applyPixelToneAndSoftness(tintMask, null, 35);
 
         const tintLayer = document.createElement('canvas');
         tintLayer.width = outW;
@@ -1580,7 +1614,7 @@
         ctx.restore();
       }
 
-      // 3. Build Cutout Source Head (Pic 1) with elliptical feather, neck fade, and eraser strokes
+      // 3. Build Cutout Source Head (Pic 1) with pixel-accurate skin tone, softness, feather, neck fade, and eraser
       const srcCanvas = await renderCharacterToCanvas(sObj, sd.w, sd.h, state.sourceMirror, state.sourceTone, state.softness ?? 0, !state.cleanup);
       const cutCanvas = document.createElement('canvas');
       cutCanvas.width = sd.w;
@@ -1594,34 +1628,38 @@
       const mkCtx = maskCanvas.getContext('2d');
       const m = state.mask, edge = state.feather, neck = state.neckFade ?? 0;
       const minRad = Math.min(m.rx, m.ry);
-      const blurStd = edge > 0 ? Math.max(1, (edge / 100) * minRad * 0.45) : 0;
       const shrink = edge > 0 ? Math.min(0.35, (edge / 100) * 0.28) : 0;
       const outerRx = Math.max(4, m.rx * (1 - shrink));
       const outerRy = Math.max(4, m.ry * (1 - shrink));
       const innerRx = Math.max(2, m.rx * Math.max(0.45, 0.85 - (edge / 100) * 0.4));
       const innerRy = Math.max(2, m.ry * Math.max(0.45, 0.85 - (edge / 100) * 0.4));
 
-      let fillStyle = '#ffffff';
-      if(neck > 0) {
-        const grad = mkCtx.createLinearGradient(0, m.cy - outerRy, 0, m.cy + outerRy);
-        grad.addColorStop(Math.max(0.45, 0.92 - (neck / 100) * 0.45), 'rgba(255,255,255,1)');
-        grad.addColorStop(1, 'rgba(255,255,255,0)');
-        fillStyle = grad;
-      }
-
-      mkCtx.save();
-      if(blurStd > 0) mkCtx.filter = `blur(${blurStd.toFixed(2)}px)`;
-      mkCtx.fillStyle = fillStyle;
-      mkCtx.beginPath();
-      mkCtx.ellipse(m.cx, m.cy, outerRx, outerRy, 0, 0, Math.PI * 2);
-      mkCtx.fill();
-      mkCtx.restore();
-
-      if(blurStd > 0) {
-        mkCtx.fillStyle = fillStyle;
+      // Multi-ring radial feather that works identically on iOS Safari without ctx.filter
+      const rings = edge > 0 ? 18 : 1;
+      for(let r = rings; r >= 1; r--) {
+        const t = r / rings;
+        const rx = innerRx + (outerRx - innerRx) * t;
+        const ry = innerRy + (outerRy - innerRy) * t;
+        const alpha = edge > 0 ? Math.pow(1 - t, 1.35) * 0.28 : 1;
+        mkCtx.fillStyle = `rgba(255,255,255,${alpha.toFixed(4)})`;
         mkCtx.beginPath();
-        mkCtx.ellipse(m.cx, m.cy, innerRx, innerRy, 0, 0, Math.PI * 2);
+        mkCtx.ellipse(m.cx, m.cy, rx, ry, 0, 0, Math.PI * 2);
         mkCtx.fill();
+      }
+      mkCtx.fillStyle = '#ffffff';
+      mkCtx.beginPath();
+      mkCtx.ellipse(m.cx, m.cy, innerRx, innerRy, 0, 0, Math.PI * 2);
+      mkCtx.fill();
+
+      // Apply Neck Fade gradient on mask
+      if(neck > 0) {
+        const nGrad = mkCtx.createLinearGradient(0, m.cy - outerRy, 0, m.cy + outerRy);
+        nGrad.addColorStop(Math.max(0.45, 0.92 - (neck / 100) * 0.45), 'rgba(255,255,255,1)');
+        nGrad.addColorStop(1, 'rgba(255,255,255,0)');
+        mkCtx.globalCompositeOperation = 'destination-in';
+        mkCtx.fillStyle = nGrad;
+        mkCtx.fillRect(0, 0, sd.w, sd.h);
+        mkCtx.globalCompositeOperation = 'source-over';
       }
 
       if(state.strokes && state.strokes.length) {
