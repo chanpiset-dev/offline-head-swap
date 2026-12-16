@@ -1470,28 +1470,194 @@
     render();
   };
 
-  // Export clean PNG (uses iOS Share Sheet for direct Camera Roll saving when available).
+  // --- NATIVE 2D CANVAS PNG EXPORTER (Bypasses Safari SVG blob: URL blocking) ---
+  function toneToCanvasFilter(tone, softness=0) {
+    const t = tone || defaultTone();
+    const b = t.brightness ?? 100;
+    const c = t.contrast ?? 100;
+    const sat = t.saturation ?? 100;
+    const w = t.warmth ?? 0;
+    const parts = [];
+    if(b !== 100) parts.push(`brightness(${b}%)`);
+    if(c !== 100) parts.push(`contrast(${c}%)`);
+    if(sat !== 100) parts.push(`saturate(${sat}%)`);
+    if(w > 0) parts.push(`sepia(${Math.min(45, Math.round(w * 0.7))}%)`);
+    if(w < 0) parts.push(`hue-rotate(${Math.round(w * 0.35)}deg)`);
+    if(softness > 0) parts.push(`blur(${((softness / 100) * 1.1).toFixed(2)}px)`);
+    return parts.length ? parts.join(' ') : 'none';
+  }
+
+  async function renderCharacterToCanvas(charObj, w, h, mirror, tone, softness, includeBody) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d');
+    ctx.filter = toneToCanvasFilter(tone, softness);
+
+    if(charObj.isRaster) {
+      const img = await loadImageElement(extractImageUrl(charObj));
+      if(img) {
+        ctx.save();
+        if(mirror) {
+          ctx.translate(w, 0);
+          ctx.scale(-1, 1);
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        ctx.restore();
+      }
+      return c;
+    }
+
+    // Fallback for built-in vector characters (uses data: URL so Safari renders SVG cleanly)
+    const d = dims(charObj);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${d.w} ${d.h}">` +
+      (includeBody ? backdrop(charObj) : '') +
+      flipItem((includeBody ? body(charObj) : '') + head(charObj), mirror, d.w) +
+      `</svg>`;
+    const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    const im = await loadImageElement(dataUrl);
+    if(im) ctx.drawImage(im, 0, 0, w, h);
+    return c;
+  }
+
   $('save').onclick=async()=> {
     if($('save').disabled)return;
     $('save').disabled=true;
     $('status').textContent='Exporting…';
-    const tObj=library[state.target], td=dims(tObj);
+    const sObj=library[state.source], tObj=library[state.target];
+    const sd=dims(sObj), td=dims(tObj);
     const outW = tObj.exportW || td.w;
     const outH = tObj.exportH || td.h;
-    const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="${outW}" height="${outH}" viewBox="0 0 ${td.w} ${td.h}">`+composite(false)+`</svg>`;
-    const url=URL.createObjectURL(new Blob([svg], {
-      type:'image/svg+xml'
-    }));
+    const scaleX = outW / td.w;
+    const scaleY = outH / td.h;
+
     try {
-      const im=new Image();
-      im.src=url;
-      await im.decode();
-      const c=document.createElement('canvas');
-      c.width=outW;
-      c.height=outH;
-      c.getContext('2d').drawImage(im,0,0,outW,outH);
-      const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));
-      if(!blob)throw new Error('Export failed');
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const ctx = outCanvas.getContext('2d');
+
+      // 1. Draw Target (Pic 2)
+      const tgtCanvas = await renderCharacterToCanvas(tObj, outW, outH, state.targetMirror, state.targetTone, 0, true);
+      ctx.drawImage(tgtCanvas, 0, 0, outW, outH);
+
+      // 2. Apply Hair Tint strokes on Target if present
+      if(state.hairTintStrokes && state.hairTintStrokes.length) {
+        const tintMask = document.createElement('canvas');
+        tintMask.width = outW;
+        tintMask.height = outH;
+        const mCtx = tintMask.getContext('2d');
+        const featherPx = Math.max(4, Math.round(Math.min(outW, outH) * 0.006));
+        mCtx.filter = `blur(${featherPx}px)`;
+        mCtx.lineCap = 'round';
+        mCtx.lineJoin = 'round';
+        for(const st of state.hairTintStrokes) {
+          if(!st.pts || !st.pts.length) continue;
+          mCtx.globalCompositeOperation = st.mode === 'untint' ? 'destination-out' : 'source-over';
+          mCtx.strokeStyle = '#ffffff';
+          mCtx.lineWidth = st.size * scaleX;
+          mCtx.beginPath();
+          st.pts.forEach((p, i) => {
+            if(i === 0) mCtx.moveTo(p[0] * scaleX, p[1] * scaleY);
+            else mCtx.lineTo(p[0] * scaleX, p[1] * scaleY);
+          });
+          mCtx.stroke();
+        }
+
+        const tintLayer = document.createElement('canvas');
+        tintLayer.width = outW;
+        tintLayer.height = outH;
+        const tlCtx = tintLayer.getContext('2d');
+        tlCtx.fillStyle = state.hairTintColor || '#1a1718';
+        tlCtx.fillRect(0, 0, outW, outH);
+        tlCtx.globalCompositeOperation = 'destination-in';
+        tlCtx.drawImage(tintMask, 0, 0);
+
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.globalAlpha = Math.max(0, Math.min(1, (state.hairTintOpacity ?? 85) / 100));
+        ctx.drawImage(tintLayer, 0, 0);
+        ctx.restore();
+      }
+
+      // 3. Build Cutout Source Head (Pic 1) with elliptical feather, neck fade, and eraser strokes
+      const srcCanvas = await renderCharacterToCanvas(sObj, sd.w, sd.h, state.sourceMirror, state.sourceTone, state.softness ?? 0, !state.cleanup);
+      const cutCanvas = document.createElement('canvas');
+      cutCanvas.width = sd.w;
+      cutCanvas.height = sd.h;
+      const cCtx = cutCanvas.getContext('2d');
+      cCtx.drawImage(srcCanvas, 0, 0);
+
+      const maskCanvas = document.createElement('canvas');
+      maskCanvas.width = sd.w;
+      maskCanvas.height = sd.h;
+      const mkCtx = maskCanvas.getContext('2d');
+      const m = state.mask, edge = state.feather, neck = state.neckFade ?? 0;
+      const minRad = Math.min(m.rx, m.ry);
+      const blurStd = edge > 0 ? Math.max(1, (edge / 100) * minRad * 0.45) : 0;
+      const shrink = edge > 0 ? Math.min(0.35, (edge / 100) * 0.28) : 0;
+      const outerRx = Math.max(4, m.rx * (1 - shrink));
+      const outerRy = Math.max(4, m.ry * (1 - shrink));
+      const innerRx = Math.max(2, m.rx * Math.max(0.45, 0.85 - (edge / 100) * 0.4));
+      const innerRy = Math.max(2, m.ry * Math.max(0.45, 0.85 - (edge / 100) * 0.4));
+
+      let fillStyle = '#ffffff';
+      if(neck > 0) {
+        const grad = mkCtx.createLinearGradient(0, m.cy - outerRy, 0, m.cy + outerRy);
+        grad.addColorStop(Math.max(0.45, 0.92 - (neck / 100) * 0.45), 'rgba(255,255,255,1)');
+        grad.addColorStop(1, 'rgba(255,255,255,0)');
+        fillStyle = grad;
+      }
+
+      mkCtx.save();
+      if(blurStd > 0) mkCtx.filter = `blur(${blurStd.toFixed(2)}px)`;
+      mkCtx.fillStyle = fillStyle;
+      mkCtx.beginPath();
+      mkCtx.ellipse(m.cx, m.cy, outerRx, outerRy, 0, 0, Math.PI * 2);
+      mkCtx.fill();
+      mkCtx.restore();
+
+      if(blurStd > 0) {
+        mkCtx.fillStyle = fillStyle;
+        mkCtx.beginPath();
+        mkCtx.ellipse(m.cx, m.cy, innerRx, innerRy, 0, 0, Math.PI * 2);
+        mkCtx.fill();
+      }
+
+      if(state.strokes && state.strokes.length) {
+        mkCtx.lineCap = 'round';
+        mkCtx.lineJoin = 'round';
+        for(const st of state.strokes) {
+          if(!st.pts || !st.pts.length) continue;
+          mkCtx.globalCompositeOperation = st.mode === 'erase' ? 'destination-out' : 'source-over';
+          mkCtx.strokeStyle = '#ffffff';
+          mkCtx.lineWidth = st.size;
+          mkCtx.beginPath();
+          st.pts.forEach((p, i) => {
+            if(i === 0) mkCtx.moveTo(p[0], p[1]);
+            else mkCtx.lineTo(p[0], p[1]);
+          });
+          mkCtx.stroke();
+        }
+      }
+
+      cCtx.globalCompositeOperation = 'destination-in';
+      cCtx.drawImage(maskCanvas, 0, 0);
+
+      // 4. Composite Source Head onto Target Canvas
+      const scx = sd.w / 2, scy = sd.h * 0.4;
+      const tcx = td.w / 2, tcy = td.h * 0.4;
+      ctx.save();
+      ctx.scale(scaleX, scaleY);
+      ctx.translate(tcx + state.x, tcy + state.y);
+      ctx.rotate(state.rotation * Math.PI / 180);
+      ctx.scale(state.scale, state.scale);
+      ctx.translate(-scx, -scy);
+      ctx.drawImage(cutCanvas, 0, 0);
+      ctx.restore();
+
+      const blob = await new Promise(resolve => outCanvas.toBlob(resolve, 'image/png'));
+      if(!blob) throw new Error('Export failed');
       const fileName = state.swapKind==='face'?'face-composite.png':'head-composite.png';
       const file = new File([blob], fileName, { type: 'image/png' });
 
@@ -1510,7 +1676,6 @@
       if(e && e.name !== 'AbortError') $('status').textContent=e.message;
       else $('status').textContent='Ready';
     }finally {
-      URL.revokeObjectURL(url);
       $('save').disabled=false;
     }
   };
