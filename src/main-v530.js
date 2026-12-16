@@ -10,9 +10,12 @@
     }
     return { cx, cy: Math.round(h * 0.4), rx: Math.round(w * 0.36), ry: Math.round(h * 0.333) };
   };
+  const defaultTone=()=>({ brightness:100, contrast:100, saturation:100, warmth:0 });
   const initial=()=>({
     source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head',320,360),feather:0,
-    brightness:100,contrast:100,saturation:100,warmth:0,
+    toneTarget:'source',
+    sourceTone:defaultTone(),
+    targetTone:defaultTone(),
     brushMode:'erase',brushSize:18,strokes:[],
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
@@ -84,6 +87,7 @@
       addOptions(idx);
       state[id]=idx;
       state[id+'Mirror']=false;
+      state[id+'Tone']=defaultTone();
       if(id==='source') {
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
@@ -105,6 +109,12 @@
 
   // Editing control definitions (dynamic bounds adapt to source/target image dimensions).
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
+  const isTone=k=>['brightness','contrast','saturation','warmth'].includes(k);
+  function activeToneObj() {
+    const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
+    if(!state[key]) state[key] = defaultTone();
+    return state[key];
+  }
   function getSliderDef(k) {
     const s = dims(library[state.source]);
     const t = dims(library[state.target]);
@@ -128,7 +138,9 @@
     return defs[k];
   }
   function get(k) {
-    return isMask(k)?state.mask[k]:(state[k]??0);
+    if(isMask(k)) return state.mask[k];
+    if(isTone(k)) return activeToneObj()[k];
+    return state[k] ?? 0;
   }
   function normalizeMask(m) {
     const s = dims(library[state.source]);
@@ -145,6 +157,7 @@
     $(id).onchange=()=> {
       ++importVersion[id];
       state[id]=Number($(id).value);
+      state[id+'Tone']=defaultTone();
       if(id==='source') {
         const s=dims(library[state.source]);
         state.mask=preset(state.swapKind, s.w, s.h);
@@ -177,13 +190,15 @@
   }
   function updateRuler() {
     const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');
-    $('rulerLabel').textContent=label;
+    const who = isTone(k) ? (state.toneTarget === 'target' ? ' (Target 02)' : ' (Source 01)') : '';
+    $('rulerLabel').textContent=label+who;
     $('rulerValue').textContent=formatValue(k,v);
     for(const [key,value] of [['min',min],['max',max],['now',v],['text',formatValue(k,v)]])r.setAttribute('aria-value'+key,String(value));
     r.style.setProperty('--offset',(-Math.round((v-min)/step)*5)+'px');
     for(const b of $('toolStrip').children) {
       if(b.dataset.key)b.setAttribute('aria-pressed',String(b.dataset.key===selected));
       if(b.dataset.brush)b.setAttribute('aria-pressed',String(b.dataset.brush===state.brushMode));
+      if(b.dataset.toneTarget)b.setAttribute('aria-pressed',String(b.dataset.toneTarget===state.toneTarget));
     }
   }
   function ensureEraserTab() {
@@ -230,6 +245,38 @@
       };
       $('toolStrip').append(clearBtn);
     }
+    if(next==='blend') {
+      for(const [tKey,label,sym] of [['source','01 Source','01'],['target','02 Target','02']]) {
+        const b=document.createElement('button'),icon=document.createElement('span');
+        b.type='button';
+        b.dataset.toneTarget=tKey;
+        b.className='tool-button';
+        icon.className='tool-symbol';
+        icon.textContent=sym;
+        icon.setAttribute('aria-hidden','true');
+        b.append(icon,document.createTextNode(label));
+        b.onclick=()=> {
+          state.toneTarget=tKey;
+          updateRuler();
+        };
+        $('toolStrip').append(b);
+      }
+      const resetToneBtn=document.createElement('button'),icon=document.createElement('span');
+      resetToneBtn.type='button';
+      resetToneBtn.className='tool-button';
+      icon.className='tool-symbol';
+      icon.textContent='↺';
+      icon.setAttribute('aria-hidden','true');
+      resetToneBtn.append(icon,document.createTextNode('Reset color'));
+      resetToneBtn.onclick=()=> {
+        beginGesture();
+        const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
+        state[key] = defaultTone();
+        endGesture();
+        render();
+      };
+      $('toolStrip').append(resetToneBtn);
+    }
     for(const key of categories[next]) {
       const b=document.createElement('button'),icon=document.createElement('span');
       b.type='button';
@@ -254,10 +301,14 @@
   function setValue(k,value) {
     const [, ,min,max,step]=getSliderDef(k);
     const v=Number(Math.max(min,Math.min(max,Math.round(value/step)*step)).toFixed(2));
-    if(isMask(k))state.mask=normalizeMask({
-      ...state.mask,[k]:v
-    });
-    else state[k]=v;
+    if(isMask(k)) {
+      state.mask=normalizeMask({...state.mask,[k]:v});
+    } else if(isTone(k)) {
+      const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
+      state[key] = { ...activeToneObj(), [k]: v };
+    } else {
+      state[k]=v;
+    }
     render();
   }
   const ruler=$('ruler');
@@ -310,16 +361,14 @@
   }
   $('faceMode').onclick=()=>setKind('face');
   $('headMode').onclick=()=>setKind('head');
-  function targetOriginal() {
-    const t=library[state.target], {w}=dims(t);
-    return backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,w);
-  }
-  function colorFilter() {
-    const b=(state.brightness??100)/100, c=(state.contrast??100)/100, sat=(state.saturation??100)/100, w=(state.warmth??0)/100;
+
+  function buildToneFilter(filterId, tone) {
+    const t = tone || defaultTone();
+    const b=(t.brightness??100)/100, c=(t.contrast??100)/100, sat=(t.saturation??100)/100, w=(t.warmth??0)/100;
     if(b===1&&c===1&&sat===1&&w===0)return '';
     const rSlope=b*c*(1+w*0.35), gSlope=b*c*(1+w*0.1), bSlope=b*c*(1-w*0.4);
     const intercept=0.5*(1-c);
-    return `<filter id="skinTone" color-interpolation-filters="sRGB">`+
+    return `<filter id="${filterId}" color-interpolation-filters="sRGB">`+
       `<feComponentTransfer>`+
       `<feFuncR type="linear" slope="${rSlope.toFixed(4)}" intercept="${intercept.toFixed(4)}"/>`+
       `<feFuncG type="linear" slope="${gSlope.toFixed(4)}" intercept="${intercept.toFixed(4)}"/>`+
@@ -327,6 +376,13 @@
       `</feComponentTransfer>`+
       `<feColorMatrix type="saturate" values="${sat.toFixed(4)}"/>`+
       `</filter>`;
+  }
+  function targetOriginal(filterId='targetTonePreview') {
+    const t=library[state.target], {w}=dims(t);
+    const fDef = buildToneFilter(filterId, state.targetTone);
+    const defs = fDef ? `<defs>${fDef}</defs>` : '';
+    const art = backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,w);
+    return defs + (fDef ? `<g filter="url(#${filterId})">${art}</g>` : art);
   }
   function strokePaths(forPreview=false) {
     if(!state.strokes||!state.strokes.length)return '';
@@ -348,8 +404,9 @@
     const scx=sd.w/2, scy=sd.h*0.4;
     const tcx=td.w/2, tcy=td.h*0.4;
     const transform=`translate(${tcx+state.x} ${tcy+state.y}) rotate(${state.rotation}) scale(${state.scale}) translate(${-scx} ${-scy})`;
-    const filterDef=colorFilter();
-    const sourceLayer='<g'+(filterDef?' filter="url(#skinTone)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
+    const srcFilterDef=buildToneFilter('sourceToneComp', state.sourceTone);
+    const tgtFilterDef=buildToneFilter('targetToneComp', state.targetTone);
+    const sourceLayer='<g'+(srcFilterDef?' filter="url(#sourceToneComp)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
     const m=state.mask, edge=state.feather;
 
     // Smooth boundary fade via Gaussian blur while keeping the inner face sharp and opaque
@@ -370,13 +427,15 @@
       : '';
 
     const mw=sd.w*3, mh=sd.h*3;
-    const defs='<defs>'+filterDef+blurFilter+
+    const defs='<defs>'+srcFilterDef+tgtFilterDef+blurFilter+
       `<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}">`+
       `<rect x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}" fill="black"/>`+
       outerEllipse + coreEllipse + strokePaths(false)+
       '</mask></defs>';
     const keepTargetHead = state.swapKind === 'face' || t.isRaster;
-    return backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w)+defs+'<g transform="'+
+    const targetBase = backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w);
+    const targetLayer = tgtFilterDef ? `<g filter="url(#targetToneComp)">${targetBase}</g>` : targetBase;
+    return defs+targetLayer+'<g transform="'+
     transform+'" data-placement="true"><g mask="url(#cutoutMask)">'+sourceLayer+
     '</g></g>';
   }
@@ -399,10 +458,13 @@
     $('resultView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     const showHandles = state.overlay && category !== 'eraser';
     const sourceOverlay = state.overlay ? (strokePaths(true) + (showHandles ? maskOverlayMarkup(state.mask) : '')) : '';
-    $('sourceView').innerHTML=backdrop(s)+flipItem(body(s)+head(s),state.sourceMirror,sd.w)+sourceOverlay;
+    const srcFilterDef = buildToneFilter('sourceTonePreview', state.sourceTone);
+    const srcDefs = srcFilterDef ? `<defs>${srcFilterDef}</defs>` : '';
+    const srcArt = backdrop(s)+flipItem(body(s)+head(s),state.sourceMirror,sd.w);
+    $('sourceView').innerHTML = srcDefs + (srcFilterDef ? `<g filter="url(#sourceTonePreview)">${srcArt}</g>` : srcArt) + sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
-    $('targetView').innerHTML=targetOriginal();
-    $('resultView').innerHTML=state.mode==='original'?targetOriginal():state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
+    $('targetView').innerHTML=targetOriginal('targetTonePreview');
+    $('resultView').innerHTML=state.mode==='original'?targetOriginal('targetToneResult'):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
     M.ellipse(state.mask)+'</g>'+strokePaths(false):composite();
     if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
@@ -575,8 +637,12 @@
     $('targetImportStatus').textContent='';
     [state.source,state.target]=[state.target,state.source];
     [state.sourceMirror,state.targetMirror]=[state.targetMirror,state.sourceMirror];
-    const sd=dims(library[state.source]);
+    [state.sourceTone,state.targetTone]=[state.targetTone,state.sourceTone];
+    const sd=dims(library[state.source]), td=dims(library[state.target]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
+    state.scale = Number(Math.max(0.05, Math.min(3, td.w / sd.w)).toFixed(2));
+    state.x = 0;
+    state.y = 0;
     state.strokes=[];
     render();
   };
