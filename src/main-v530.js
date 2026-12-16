@@ -24,7 +24,6 @@
     hairTintStrokes:[],
     hairTintColor:'#1a1718',
     hairTintOpacity:85,
-    hairAutoMaskDataUrl:null,
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false, isFullscreen=false;
@@ -100,10 +99,10 @@
       if(id==='source') {
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
+        sampleSourceHairColor();
       }
       if(id==='target') {
         state.hairTintStrokes=[];
-        state.hairAutoMaskDataUrl=null;
       }
       const sdNow = dims(library[state.source]), tdNow = dims(library[state.target]);
       state.scale = Number(Math.max(0.05, Math.min(3, tdNow.w / sdNow.w)).toFixed(2));
@@ -491,7 +490,7 @@
     render();
   }
 
-  // --- IMAGE SAMPLING & AUTO SKIN / HAIR COLOR MATCH ---
+  // --- IMAGE SAMPLING & AUTO SKIN / HAIR SHADE PICKER ---
   function extractImageUrl(charObj) {
     const m = (charObj.head || '').match(/href="([^"]+)"/);
     return m ? m[1] : null;
@@ -505,6 +504,57 @@
       img.onerror = () => resolve(null);
       img.src = url;
     });
+  }
+
+  function rgbToHex(r, g, b) {
+    const toHex = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+  }
+
+  async function sampleSourceHairColor() {
+    const sObj = library[state.source];
+    if(!sObj || !sObj.isRaster) return;
+    const sd = dims(sObj);
+    const sImg = await loadImageElement(extractImageUrl(sObj));
+    if(!sImg) return;
+
+    const sc = document.createElement('canvas');
+    const sScale = Math.min(1, 256 / Math.max(sd.w, sd.h));
+    sc.width = Math.max(16, Math.round(sd.w * sScale));
+    sc.height = Math.max(16, Math.round(sd.h * sScale));
+    const sCtx = sc.getContext('2d');
+    if(state.sourceMirror) {
+      sCtx.translate(sc.width, 0);
+      sCtx.scale(-1, 1);
+    }
+    sCtx.drawImage(sImg, 0, 0, sc.width, sc.height);
+
+    const m = state.mask;
+    const hx0 = Math.max(0, Math.round((m.cx - m.rx * 0.65) * sScale));
+    const hy0 = Math.max(0, Math.round((m.cy - m.ry * 0.92) * sScale));
+    const hw = Math.max(4, Math.min(sc.width - hx0, Math.round(m.rx * 1.3 * sScale)));
+    const hh = Math.max(4, Math.min(sc.height - hy0, Math.round(m.ry * 0.48 * sScale)));
+    const sData = sCtx.getImageData(hx0, hy0, hw, hh).data;
+
+    const hairSamples = [];
+    for(let i=0; i<sData.length; i+=4) {
+      if(sData[i+3] < 128) continue;
+      const r = sData[i], g = sData[i+1], b = sData[i+2];
+      const lum = 0.299*r + 0.587*g + 0.114*b;
+      hairSamples.push({ r, g, b, lum });
+    }
+    if(!hairSamples.length) return;
+    hairSamples.sort((a, b) => a.lum - b.lum);
+    const qStart = Math.floor(hairSamples.length * 0.15);
+    const qEnd = Math.max(qStart + 1, Math.floor(hairSamples.length * 0.45));
+    let sr=0, sg=0, sb=0, sCnt=0;
+    for(let i=qStart; i<qEnd; i++) {
+      sr += hairSamples[i].r; sg += hairSamples[i].g; sb += hairSamples[i].b; sCnt++;
+    }
+    state.hairTintColor = rgbToHex(sr/sCnt, sg/sCnt, sb/sCnt);
+    const swatch = $('hairSwatch');
+    if(swatch) swatch.style.background = state.hairTintColor;
+    render();
   }
 
   function sampleRegionRgb(imgUrl, w, h, cx, cy, rx, ry, mirror=false) {
@@ -576,166 +626,6 @@
       warmth: nextWarmth
     };
     state.toneTarget = 'source';
-    endGesture();
-    render();
-  }
-
-  // --- AUTO HAIR COLOR DETECTION & TINT MASK GENERATOR ---
-  function rgbToHex(r, g, b) {
-    const toHex = n => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
-    return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
-  }
-
-  async function autoMatchHairColor() {
-    const sObj = library[state.source], tObj = library[state.target];
-    if(!sObj.isRaster || !tObj.isRaster) return;
-    const sd = dims(sObj), td = dims(tObj);
-    const [sImg, tImg] = await Promise.all([
-      loadImageElement(extractImageUrl(sObj)),
-      loadImageElement(extractImageUrl(tObj))
-    ]);
-    if(!sImg || !tImg) return;
-
-    // 1. Sample Pic 1 hair color from the upper 35% of the Source mask
-    const sc = document.createElement('canvas');
-    const sScale = Math.min(1, 256 / Math.max(sd.w, sd.h));
-    sc.width = Math.max(16, Math.round(sd.w * sScale));
-    sc.height = Math.max(16, Math.round(sd.h * sScale));
-    const sCtx = sc.getContext('2d');
-    if(state.sourceMirror) {
-      sCtx.translate(sc.width, 0);
-      sCtx.scale(-1, 1);
-    }
-    sCtx.drawImage(sImg, 0, 0, sc.width, sc.height);
-
-    const m = state.mask;
-    const hx0 = Math.max(0, Math.round((m.cx - m.rx * 0.65) * sScale));
-    const hy0 = Math.max(0, Math.round((m.cy - m.ry * 0.92) * sScale));
-    const hw = Math.max(4, Math.min(sc.width - hx0, Math.round(m.rx * 1.3 * sScale)));
-    const hh = Math.max(4, Math.min(sc.height - hy0, Math.round(m.ry * 0.48 * sScale)));
-    const sData = sCtx.getImageData(hx0, hy0, hw, hh).data;
-
-    // Collect pixels in upper mask and pick median/dark-dominant hair cluster (avoiding forehead skin)
-    const hairSamples = [];
-    for(let i=0; i<sData.length; i+=4) {
-      if(sData[i+3] < 128) continue;
-      const r = sData[i], g = sData[i+1], b = sData[i+2];
-      const lum = 0.299*r + 0.587*g + 0.114*b;
-      hairSamples.push({ r, g, b, lum });
-    }
-    if(!hairSamples.length) return;
-    hairSamples.sort((a, b) => a.lum - b.lum);
-    // Take the lower-mid quartile (20%-45%) which reliably represents Pic 1's hair shade
-    const qStart = Math.floor(hairSamples.length * 0.15);
-    const qEnd = Math.max(qStart + 1, Math.floor(hairSamples.length * 0.45));
-    let sr=0, sg=0, sb=0, sCnt=0;
-    for(let i=qStart; i<qEnd; i++) {
-      sr += hairSamples[i].r; sg += hairSamples[i].g; sb += hairSamples[i].b; sCnt++;
-    }
-    const srcHairHex = rgbToHex(sr/sCnt, sg/sCnt, sb/sCnt);
-
-    // 2. Analyze Pic 2 around the placed head perimeter to isolate Pic 2's protruding hair vs background & skin
-    const tc = document.createElement('canvas');
-    const tScale = Math.min(1, 360 / Math.max(td.w, td.h));
-    const tw = Math.max(24, Math.round(td.w * tScale));
-    const th = Math.max(24, Math.round(td.h * tScale));
-    tc.width = tw; tc.height = th;
-    const tCtx = tc.getContext('2d');
-    if(state.targetMirror) {
-      tCtx.translate(tw, 0);
-      tCtx.scale(-1, 1);
-    }
-    tCtx.drawImage(tImg, 0, 0, tw, th);
-    const tImgData = tCtx.getImageData(0, 0, tw, th).data;
-
-    // Estimate placed head center and radii in Target coordinates
-    const scx = sd.w / 2, scy = sd.h * 0.4;
-    const tcx = td.w / 2 + state.x, tcy = td.h * 0.4 + state.y;
-    const headCx = (tcx + (m.cx - scx) * state.scale) * tScale;
-    const headCy = (tcy + (m.cy - scy) * state.scale) * tScale;
-    const headRx = m.rx * state.scale * tScale;
-    const headRy = m.ry * state.scale * tScale;
-
-    // Sample Pic 2's existing hair ring just outside the top/sides of the placed head (1.02x to 1.28x radius)
-    let hr=0, hg=0, hb=0, hCount=0;
-    for(let y=0; y<th; y++) {
-      for(let x=0; x<tw; x++) {
-        const nx = (x - headCx) / Math.max(4, headRx);
-        const ny = (y - headCy) / Math.max(4, headRy);
-        const distSq = nx*nx + ny*ny;
-        // Upper & side crown ring where Target hair peeks out
-        if(distSq >= 0.96 && distSq <= 1.65 && ny < 0.45) {
-          const idx = (y * tw + x) * 4;
-          hr += tImgData[idx]; hg += tImgData[idx+1]; hb += tImgData[idx+2];
-          hCount++;
-        }
-      }
-    }
-    if(!hCount) return;
-    hr /= hCount; hg /= hCount; hb /= hCount;
-
-    // Sample background color from top-left and top-right corners of Pic 2 so we never tint the wall/background
-    let br=0, bg=0, bb=0, bCount=0;
-    const pad = Math.max(4, Math.round(tw * 0.08));
-    for(let y=0; y<pad; y++) {
-      for(let x=0; x<tw; x++) {
-        if(x < pad || x >= tw - pad) {
-          const idx = (y * tw + x) * 4;
-          br += tImgData[idx]; bg += tImgData[idx+1]; bb += tImgData[idx+2];
-          bCount++;
-        }
-      }
-    }
-    br /= Math.max(1, bCount); bg /= Math.max(1, bCount); bb /= Math.max(1, bCount);
-
-    // Build soft alpha mask over Pic 2 pixels close to Pic 2's hair color inside the hair halo (0.85x to 1.95x head radius)
-    const maskCanvas = document.createElement('canvas');
-    maskCanvas.width = tw;
-    maskCanvas.height = th;
-    const mCtx = maskCanvas.getContext('2d');
-    const outImg = mCtx.createImageData(tw, th);
-    const out = outImg.data;
-
-    for(let y=0; y<th; y++) {
-      for(let x=0; x<tw; x++) {
-        const nx = (x - headCx) / Math.max(4, headRx);
-        const ny = (y - headCy) / Math.max(4, headRy);
-        const distSq = nx*nx + ny*ny;
-        // Hair zone: around crown, sides, and back of neck (exclude lower chest)
-        if(distSq < 0.72 || distSq > 3.6 || ny > 1.45) continue;
-
-        const idx = (y * tw + x) * 4;
-        const r = tImgData[idx], g = tImgData[idx+1], b = tImgData[idx+2];
-
-        const dHair = Math.hypot(r - hr, g - hg, b - hb);
-        const dBg = Math.hypot(r - br, g - bg, b - bb);
-
-        // Must be closer to Pic 2's hair tone than the background wall, and within color tolerance
-        if(dHair < 78 && dHair < dBg * 0.92) {
-          const colorWeight = Math.max(0, Math.min(1, 1 - (dHair / 78)));
-          const radialFade = distSq > 2.2 ? Math.max(0, 1 - (distSq - 2.2) / 1.4) : 1;
-          const alpha = Math.round(255 * Math.pow(colorWeight, 0.75) * radialFade);
-          out[idx] = 255;
-          out[idx+1] = 255;
-          out[idx+2] = 255;
-          out[idx+3] = alpha;
-        }
-      }
-    }
-    mCtx.putImageData(outImg, 0, 0);
-
-    // Slight Gaussian blur on mask canvas for seamless hair-strand edges
-    const smoothCanvas = document.createElement('canvas');
-    smoothCanvas.width = tw;
-    smoothCanvas.height = th;
-    const smCtx = smoothCanvas.getContext('2d');
-    smCtx.filter = 'blur(2px)';
-    smCtx.drawImage(maskCanvas, 0, 0);
-
-    beginGesture();
-    state.hairTintColor = srcHairHex;
-    state.hairAutoMaskDataUrl = smoothCanvas.toDataURL('image/png');
-    if(state.hairTintOpacity < 50) state.hairTintOpacity = 85;
     endGesture();
     render();
   }
@@ -872,7 +762,6 @@
       }
       if(id==='target') {
         state.hairTintStrokes=[];
-        state.hairAutoMaskDataUrl=null;
       }
       if($(id+'ImportStatus')) $(id+'ImportStatus').textContent='';
       render();
@@ -972,18 +861,18 @@
     }
     if(next==='hair') {
       if(state.brushMode !== 'tint' && state.brushMode !== 'untint') state.brushMode = 'tint';
-      const autoHairBtn=document.createElement('button'),aIcon=document.createElement('span');
-      autoHairBtn.type='button';
-      autoHairBtn.className='tool-button';
-      aIcon.className='tool-symbol';
-      aIcon.textContent='✦';
-      aIcon.setAttribute('aria-hidden','true');
+      sampleSourceHairColor();
+
+      const pickShadeBtn=document.createElement('button');
+      pickShadeBtn.type='button';
+      pickShadeBtn.className='tool-button';
       const swatch=document.createElement('span');
+      swatch.id='hairSwatch';
       swatch.className='hair-swatch';
       swatch.style.background=state.hairTintColor || '#1a1718';
-      autoHairBtn.append(aIcon, swatch, document.createTextNode('Auto Hair'));
-      autoHairBtn.onclick=()=>autoMatchHairColor();
-      $('toolStrip').append(autoHairBtn);
+      pickShadeBtn.append(swatch, document.createTextNode('Sample Hair'));
+      pickShadeBtn.onclick=()=>sampleSourceHairColor();
+      $('toolStrip').append(pickShadeBtn);
 
       for(const [modeKey,label,sym] of [['tint','Tint Brush','🖌'],['untint','Erase Tint','⌫']]) {
         const b=document.createElement('button'),icon=document.createElement('span');
@@ -1009,10 +898,9 @@
       cIcon.setAttribute('aria-hidden','true');
       clearHairBtn.append(cIcon,document.createTextNode('Reset Hair'));
       clearHairBtn.onclick=()=> {
-        if(!state.hairTintStrokes?.length && !state.hairAutoMaskDataUrl)return;
+        if(!state.hairTintStrokes?.length)return;
         beginGesture();
         state.hairTintStrokes=[];
-        state.hairAutoMaskDataUrl=null;
         endGesture();
         render();
       };
@@ -1196,15 +1084,15 @@
   function renderTargetLayer(prefix) {
     const t=library[state.target], td=dims(t);
     const fDef = buildSourceFilter(prefix+'Tone', state.targetTone, 0);
-    const hasHairTint = Boolean(state.hairAutoMaskDataUrl || (state.hairTintStrokes && state.hairTintStrokes.length));
+    const hasHairTint = Boolean(state.hairTintStrokes && state.hairTintStrokes.length);
     const hairMaskId = prefix + 'HairTintMask';
     const hairBlurId = prefix + 'HairBlur';
     let defsContent = fDef;
     if(hasHairTint) {
-      defsContent += `<filter id="${hairBlurId}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="3"/></filter>` +
+      const featherStd = Math.max(4, Math.round(Math.min(td.w, td.h) * 0.006));
+      defsContent += `<filter id="${hairBlurId}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${featherStd}"/></filter>` +
         `<mask id="${hairMaskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${td.w}" height="${td.h}">` +
         `<rect width="${td.w}" height="${td.h}" fill="black"/>` +
-        (state.hairAutoMaskDataUrl ? `<image href="${state.hairAutoMaskDataUrl}" x="0" y="0" width="${td.w}" height="${td.h}"/>` : '') +
         `<g filter="url(#${hairBlurId})">${renderHairTintStrokes(state.hairTintStrokes)}</g>` +
         `</mask>`;
     }
@@ -1533,7 +1421,6 @@
   $('mirrorTarget').onclick=()=> {
     state.targetMirror=!state.targetMirror;
     state.hairTintStrokes=[];
-    state.hairAutoMaskDataUrl=null;
     render();
   };
   $('overlay').onchange=e=> {
@@ -1576,10 +1463,10 @@
     state.mask=preset(state.swapKind, sd.w, sd.h);
     state.strokes=[];
     state.hairTintStrokes=[];
-    state.hairAutoMaskDataUrl=null;
     state.scale = Number(Math.max(0.05, Math.min(3, td.w / sd.w)).toFixed(2));
     state.x = 0;
     state.y = 0;
+    sampleSourceHairColor();
     render();
   };
 
