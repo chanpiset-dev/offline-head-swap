@@ -24,7 +24,7 @@
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false, isFullscreen=false;
-  let eyeAlignStep = 0; // 0: off, 1: tap src left eye, 2: tap src right eye, 3: tap tgt left eye, 4: tap tgt right eye
+  let eyeAlignStep = 0;
   let eyePoints = [];
 
   // Undo and redo history.
@@ -32,8 +32,8 @@
     if(!from.length)return;
     ++importVersion.source;
     ++importVersion.target;
-    $('sourceImportStatus').textContent='';
-    $('targetImportStatus').textContent='';
+    if($('sourceImportStatus')) $('sourceImportStatus').textContent='';
+    if($('targetImportStatus')) $('targetImportStatus').textContent='';
     to.push(JSON.stringify(state));
     state=JSON.parse(from.pop());
     restoring=true;
@@ -105,9 +105,9 @@
         if(state.feather === 0) state.feather = 22;
         if(state.neckFade === 0) state.neckFade = 35;
       }
-      if(status) status.textContent=`${file.name} (${art.w}×${art.h})`;
+      if(status) status.textContent=`${art.w}×${art.h}`;
       const pill = $(id+'PickBtn');
-      if(pill) pill.textContent = `+ ${file.name.slice(0, 14)}${file.name.length>14?'…':''}`;
+      if(pill) pill.textContent = `✓ ${file.name.slice(0, 12)}${file.name.length>12?'…':''}`;
       render();
     }catch(err) {
       if(version===importVersion[id] && status) status.textContent=err.message||'Load error';
@@ -136,8 +136,10 @@
       .settings > p:last-child,
       .panel-top > label,
       .panel-top > select,
-      .import-box > label,
-      .import-box > input[type="file"],
+      #sourceFile,
+      #targetFile,
+      label[for="sourceFile"],
+      label[for="targetFile"],
       .checkbox-row[for="cleanup"],
       label:has(#cleanup) {
         display: none !important;
@@ -145,12 +147,12 @@
 
       /* Compact 1-row minimalist header */
       .hero, header {
-        padding-top: 10px !important;
-        padding-bottom: 8px !important;
-        margin-bottom: 8px !important;
+        padding-top: 8px !important;
+        padding-bottom: 6px !important;
+        margin-bottom: 6px !important;
       }
       .hero h1, header h1 {
-        font-size: 20px !important;
+        font-size: 19px !important;
         letter-spacing: 0.08em !important;
         margin: 0 !important;
       }
@@ -165,22 +167,18 @@
         display: none !important;
       }
 
-      /* Clean custom photo picker buttons instead of truncated native file input */
-      .import-box {
-        padding: 0 !important;
-        border: none !important;
-        background: transparent !important;
-        margin-top: 4px !important;
-      }
+      /* Prominent custom photo picker buttons right above Pic 1 & Pic 2 */
       .min-pick-btn {
+        display: block;
         width: 100%;
-        background: rgba(30, 41, 59, 0.85);
-        color: #e2e8f0;
-        border: 1px solid rgba(148, 163, 184, 0.25);
+        margin: 6px 0 8px 0;
+        background: rgba(110, 231, 183, 0.14);
+        color: #6ee7b7;
+        border: 1px solid rgba(110, 231, 183, 0.45);
         border-radius: 10px;
-        padding: 7px 10px;
+        padding: 8px 10px;
         font-size: 12px;
-        font-weight: 600;
+        font-weight: 700;
         text-align: center;
         cursor: pointer;
         white-space: nowrap;
@@ -193,7 +191,7 @@
       .status-note, #sourceImportStatus, #targetImportStatus {
         font-size: 11px !important;
         opacity: 0.65 !important;
-        margin-top: 3px !important;
+        margin: 0 0 6px 0 !important;
       }
 
       /* Compact 03 / Result header bar */
@@ -212,6 +210,7 @@
         font-size: 12px;
         font-weight: 700;
         cursor: pointer;
+        white-space: nowrap;
       }
 
       /* Fullscreen iPhone Photos-style studio */
@@ -272,9 +271,10 @@
         color: #f8fafc;
         border: 1px solid rgba(148, 163, 184, 0.28);
         border-radius: 999px;
-        padding: 6px 13px;
+        padding: 6px 12px;
         font-size: 13px;
         font-weight: 600;
+        white-space: nowrap;
         backdrop-filter: blur(12px);
         -webkit-backdrop-filter: blur(12px);
       }
@@ -383,21 +383,20 @@
   function setupMinimalAndFullscreenUI() {
     injectMinimalStyles();
 
-    // Replace truncated file inputs with clean minimalist picker buttons
-    for(const [id, label] of [['source', '+ Pic 1'], ['target', '+ Pic 2']]) {
-      const box = $(id+'File')?.closest('.import-box');
-      if(box && !$(id+'PickBtn')) {
+    // Always inject + Pic 1 / + Pic 2 buttons directly above the sourceView and targetView SVGs
+    for(const [id, svgId, label] of [['source', 'sourceView', '+ Pic 1'], ['target', 'targetView', '+ Pic 2']]) {
+      const svgEl = $(svgId);
+      if(svgEl && !$(id+'PickBtn')) {
         const btn = document.createElement('button');
         btn.id = id+'PickBtn';
         btn.type = 'button';
         btn.className = 'min-pick-btn';
         btn.textContent = label;
         btn.onclick = () => $(id+'File').click();
-        box.prepend(btn);
+        svgEl.parentElement.insertBefore(btn, svgEl);
       }
     }
 
-    // Simplify button labels for minimalist look
     if($('reset')) $('reset').textContent = 'Reset';
     if($('swap')) $('swap').textContent = '⇄ Swap';
     if($('resetMask')) $('resetMask').textContent = 'Reset';
@@ -424,7 +423,7 @@
         <div style="display:flex;gap:6px;align-items:center;">
           <button type="button" id="fsUndoBtn" disabled>Undo</button>
           <button type="button" id="fsRedoBtn" disabled>Redo</button>
-          <button type="button" id="fsModeBtn">Hold: Before</button>
+          <button type="button" id="fsModeBtn">Before</button>
         </div>
         <button type="button" id="fsSaveBtn" class="primary">Save</button>
       `;
@@ -449,7 +448,6 @@
       $('fsSaveBtn').onclick = () => $('save').click();
     }
 
-    // Floating PiP container for 01 / Source mask editing inside Full Screen mode
     if(!$('fsPipBox')) {
       const pip = document.createElement('div');
       pip.id = 'fsPipBox';
@@ -458,7 +456,6 @@
       bindSourceInteractions($('pipSourceView'));
     }
 
-    // Eye-align guidance pill
     if(!$('eyeAlignBanner')) {
       const banner = document.createElement('div');
       banner.id = 'eyeAlignBanner';
@@ -614,7 +611,6 @@
         const scx = sd.w / 2, scy = sd.h * 0.4;
         const tcx = td.w / 2, tcy = td.h * 0.4;
 
-        // Solve for (x, y) so transformed s1 lands exactly on t1
         const vx = (s1.x - scx) * newScale;
         const vy = (s1.y - scy) * newScale;
         const rx = vx * Math.cos(rad) - vy * Math.sin(rad);
@@ -693,7 +689,7 @@
         state.mask=preset(state.swapKind, s.w, s.h);
         state.strokes=[];
       }
-      $(id+'ImportStatus').textContent='';
+      if($(id+'ImportStatus')) $(id+'ImportStatus').textContent='';
       render();
     };
   }
@@ -972,7 +968,6 @@
     const sourceLayer='<g'+(srcFilterDef?' filter="url(#sourceToneComp)"':'')+ghostOpacity+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
     const m=state.mask, edge=state.feather, neck=state.neckFade ?? 0;
 
-    // Smooth boundary fade via Gaussian blur + dedicated bottom neck gradient fade
     const minRad = Math.min(m.rx, m.ry);
     const blurStd = edge > 0 ? Math.max(1, (edge / 100) * minRad * 0.45) : 0;
     const shrink = edge > 0 ? Math.min(0.35, (edge / 100) * 0.28) : 0;
@@ -1059,7 +1054,7 @@
     updateRuler();
   }
 
-  // Pointer interaction (Source + PiP mask handles, Eraser brush, 1-finger drag + 2-finger pinch/rotate on Result).
+  // Pointer interaction.
   const sourceView=$('sourceView'), resultView=$('resultView');
   let brushing=null, maskDrag=null;
   function svgPoint(svgEl,e) {
