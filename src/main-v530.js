@@ -12,11 +12,16 @@
   };
   const defaultTone=()=>({ brightness:100, contrast:100, saturation:100, warmth:0 });
   const initial=()=>({
-    source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',mask:preset('head',320,360),feather:0,
+    source:0,target:1,sourceMirror:false,targetMirror:false,swapKind:'head',
+    mask:preset('head',320,360),
+    targetMask:preset('head',320,360),
+    maskTarget:'source',
+    feather:0,
+    targetFeather:0,
     toneTarget:'source',
     sourceTone:defaultTone(),
     targetTone:defaultTone(),
-    brushMode:'erase',brushSize:18,strokes:[],targetStrokes:[],lastBrushTarget:'source',
+    brushMode:'erase',brushSize:18,strokes:[],targetStrokes:[],
     scale:1,rotation:0,x:0,y:0,overlay:true,cleanup:true,mode:'composite'
   });
   let state=initial(), past=[], future=[], last=JSON.stringify(state), restoring=false, gesture=false;
@@ -92,6 +97,7 @@
         state.mask=preset(state.swapKind, art.w, art.h);
         state.strokes=[];
       } else {
+        state.targetMask=preset(state.swapKind, art.w, art.h);
         state.targetStrokes=[];
       }
       const sdNow = dims(library[state.source]), tdNow = dims(library[state.target]);
@@ -99,8 +105,11 @@
       state.x = 0;
       state.y = 0;
       // Enable smooth automatic boundary fade when working with photos
-      if((library[state.source].isRaster || library[state.target].isRaster) && state.feather === 0) {
+      if(library[state.source].isRaster && state.feather === 0) {
         state.feather = 25;
+      }
+      if(library[state.target].isRaster && state.targetFeather === 0) {
+        state.targetFeather = 30;
       }
       status.textContent=`Imported: ${file.name} (${art.w}×${art.h})`;
       render();
@@ -109,28 +118,41 @@
     }
   };
 
-  // Editing control definitions (dynamic bounds adapt to source/target image dimensions).
+  // Editing control definitions (dynamic bounds adapt to active source/target mask).
   const isMask=k=>['cx','cy','rx','ry'].includes(k);
   const isTone=k=>['brightness','contrast','saturation','warmth'].includes(k);
+  function activeMaskObj() {
+    if(state.maskTarget === 'target') {
+      if(!state.targetMask) {
+        const td = dims(library[state.target]);
+        state.targetMask = preset(state.swapKind, td.w, td.h);
+      }
+      return state.targetMask;
+    }
+    return state.mask;
+  }
   function activeToneObj() {
     const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
     if(!state[key]) state[key] = defaultTone();
     return state[key];
   }
   function getSliderDef(k) {
+    const activeChar = state.maskTarget === 'target' ? library[state.target] : library[state.source];
+    const mDim = dims(activeChar);
     const s = dims(library[state.source]);
     const t = dims(library[state.target]);
     const maxDim = Math.max(s.w, s.h, t.w, t.h);
     const defs = {
-      cx: ['cx','Mask X',0,s.w,1],
-      cy: ['cy','Mask Y',0,s.h,1],
-      rx: ['rx','Mask width',12,Math.round(s.w*0.6),1],
-      ry: ['ry','Mask height',12,Math.round(s.h*0.6),1],
+      cx: ['cx','Mask X',0,mDim.w,1],
+      cy: ['cy','Mask Y',0,mDim.h,1],
+      rx: ['rx','Mask width',12,Math.round(mDim.w*0.65),1],
+      ry: ['ry','Mask height',12,Math.round(mDim.h*0.65),1],
       scale: ['scale','Head scale',0.01,4,0.01],
       rotation: ['rotation','Rotation',-180,180,1],
       x: ['x','Placement X',-t.w,t.w,1],
       y: ['y','Placement Y',-t.h,t.h,1],
-      feather: ['feather','Edge feather',0,100,1],
+      feather: ['feather','01 Edge fade',0,100,1],
+      targetFeather: ['targetFeather','02 Hair fade',0,100,1],
       brightness: ['brightness','Brightness',50,150,1],
       contrast: ['contrast','Contrast',50,150,1],
       saturation: ['saturation','Saturation',0,200,1],
@@ -140,16 +162,16 @@
     return defs[k];
   }
   function get(k) {
-    if(isMask(k)) return state.mask[k];
+    if(isMask(k)) return activeMaskObj()[k];
     if(isTone(k)) return activeToneObj()[k];
     return state[k] ?? 0;
   }
-  function normalizeMask(m) {
-    const s = dims(library[state.source]);
-    const rx = Math.max(12, Math.min(Math.round(s.w * 0.6), Math.round(m.rx)));
-    const ry = Math.max(12, Math.min(Math.round(s.h * 0.6), Math.round(m.ry)));
-    const cx = Math.max(0, Math.min(s.w, Math.round(m.cx)));
-    const cy = Math.max(0, Math.min(s.h, Math.round(m.cy)));
+  function normalizeMaskFor(m, charObj) {
+    const d = dims(charObj);
+    const rx = Math.max(12, Math.min(Math.round(d.w * 0.65), Math.round(m.rx)));
+    const ry = Math.max(12, Math.min(Math.round(d.h * 0.65), Math.round(m.ry)));
+    const cx = Math.max(0, Math.min(d.w, Math.round(m.cx)));
+    const cy = Math.max(0, Math.min(d.h, Math.round(m.cy)));
     return { cx, cy, rx, ry };
   }
 
@@ -165,6 +187,8 @@
         state.mask=preset(state.swapKind, s.w, s.h);
         state.strokes=[];
       } else {
+        const t=dims(library[state.target]);
+        state.targetMask=preset(state.swapKind, t.w, t.h);
         state.targetStrokes=[];
       }
       $(id+'ImportStatus').textContent='';
@@ -175,18 +199,18 @@
     mask:['cx','cy','rx','ry'],
     eraser:['brushSize'],
     placement:['scale','rotation','x','y'],
-    blend:['feather','brightness','contrast','saturation','warmth']
+    blend:['feather','targetFeather','brightness','contrast','saturation','warmth']
   };
   let category='mask',selected='cx',rulerDrag=null;
   const glyph= {
     cx:'↔',cy:'↕',rx:'↔',ry:'↕',scale:'⊕',rotation:'↻',x:'⇆',y:'⇅',
-    feather:'◐',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
+    feather:'◐',targetFeather:'◑',brightness:'☼',contrast:'◑',saturation:'◉',warmth:'♨',
     brushSize:'●'
   };
   const definition=()=>getSliderDef(selected);
   function formatValue(k,v) {
     if(k==='scale')return Math.round(v*100)+'%';
-    if(['feather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
+    if(['feather','targetFeather','brightness','contrast','saturation'].includes(k))return Math.round(v)+'%';
     if(k==='rotation')return Math.round(v)+'°';
     if(k==='warmth')return (v>0?'+':'')+Math.round(v);
     if(k==='brushSize')return Math.round(v)+'px';
@@ -194,7 +218,9 @@
   }
   function updateRuler() {
     const [k,label,min,max,step]=definition(),v=get(k),r=$('ruler');
-    const who = isTone(k) ? (state.toneTarget === 'target' ? ' (Target 02)' : ' (Source 01)') : '';
+    let who = '';
+    if(isMask(k)) who = state.maskTarget === 'target' ? ' (Target 02)' : ' (Source 01)';
+    else if(isTone(k)) who = state.toneTarget === 'target' ? ' (Target 02)' : ' (Source 01)';
     $('rulerLabel').textContent=label+who;
     $('rulerValue').textContent=formatValue(k,v);
     for(const [key,value] of [['min',min],['max',max],['now',v],['text',formatValue(k,v)]])r.setAttribute('aria-value'+key,String(value));
@@ -203,6 +229,7 @@
       if(b.dataset.key)b.setAttribute('aria-pressed',String(b.dataset.key===selected));
       if(b.dataset.brush)b.setAttribute('aria-pressed',String(b.dataset.brush===state.brushMode));
       if(b.dataset.toneTarget)b.setAttribute('aria-pressed',String(b.dataset.toneTarget===state.toneTarget));
+      if(b.dataset.maskTarget)b.setAttribute('aria-pressed',String(b.dataset.maskTarget===state.maskTarget));
     }
   }
   function ensureEraserTab() {
@@ -219,6 +246,23 @@
     category=next;
     selected=categories[next][0];
     $('toolStrip').replaceChildren();
+    if(next==='mask') {
+      for(const [mKey,label,sym] of [['source','01 Source','01'],['target','02 Target','02']]) {
+        const b=document.createElement('button'),icon=document.createElement('span');
+        b.type='button';
+        b.dataset.maskTarget=mKey;
+        b.className='tool-button';
+        icon.className='tool-symbol';
+        icon.textContent=sym;
+        icon.setAttribute('aria-hidden','true');
+        b.append(icon,document.createTextNode(label));
+        b.onclick=()=> {
+          state.maskTarget=mKey;
+          updateRuler();
+        };
+        $('toolStrip').append(b);
+      }
+    }
     if(next==='eraser') {
       for(const [modeKey,label,sym] of [['erase','Erase','⌫'],['restore','Restore','✎']]) {
         const b=document.createElement('button'),icon=document.createElement('span');
@@ -324,7 +368,11 @@
     const [, ,min,max,step]=getSliderDef(k);
     const v=Number(Math.max(min,Math.min(max,Math.round(value/step)*step)).toFixed(2));
     if(isMask(k)) {
-      state.mask=normalizeMask({...state.mask,[k]:v});
+      if(state.maskTarget === 'target') {
+        state.targetMask = normalizeMaskFor({...activeMaskObj(), [k]: v}, library[state.target]);
+      } else {
+        state.mask = normalizeMaskFor({...state.mask, [k]: v}, library[state.source]);
+      }
     } else if(isTone(k)) {
       const key = state.toneTarget === 'target' ? 'targetTone' : 'sourceTone';
       state[key] = { ...activeToneObj(), [k]: v };
@@ -371,13 +419,14 @@
   // Compositing mode and preview rendering.
   function setKind(kind) {
     if(state.swapKind===kind)return;
-    const s=dims(library[state.source]);
+    const s=dims(library[state.source]), t=dims(library[state.target]);
     state.swapKind=kind;
     state.mask=preset(kind, s.w, s.h);
+    state.targetMask=preset(kind, t.w, t.h);
     state.x=0;
     state.y=0;
     state.rotation=0;
-    state.scale=1;
+    state.scale=Number(Math.max(0.05, Math.min(3, t.w / s.w)).toFixed(2));
     state.mode='composite';
     render();
   }
@@ -407,29 +456,67 @@
       return `<path d="${d}" fill="none" stroke="${color}" stroke-width="${st.size}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }).join('');
   }
-  function targetMaskDefs(maskId, td) {
+  // Inverted feathered mask on 02 Target: smoothly dissolves the masked head/hair area into the ambient wall behind it
+  function buildTargetFadeDefs(prefix, td) {
+    const tFade = state.targetFeather ?? 0;
     const strokes = state.targetStrokes || [];
-    if(!strokes.length) return '';
-    return `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${td.w}" height="${td.h}">`+
-      `<rect x="0" y="0" width="${td.w}" height="${td.h}" fill="white"/>`+
-      renderStrokes(strokes, false)+
+    const tm = state.targetMask || preset(state.swapKind, td.w, td.h);
+    const hasFade = tFade > 0 || strokes.length > 0;
+    if(!hasFade) return { defs: '', maskId: null, ambientId: null };
+
+    const maskId = prefix + 'TgtMask';
+    const blurId = prefix + 'TgtBlur';
+    const ambientId = prefix + 'TgtAmbient';
+    const minRad = Math.min(tm.rx, tm.ry);
+    const blurStd = Math.max(4, (Math.max(12, tFade) / 100) * minRad * 0.45);
+    const coreRx = Math.max(4, tm.rx * Math.max(0.35, 0.88 - (tFade / 100) * 0.45));
+    const coreRy = Math.max(4, tm.ry * Math.max(0.35, 0.88 - (tFade / 100) * 0.45));
+
+    // Ambient wall fill behind the faded hair: heavily blurred copy of the target image so no dark hole appears
+    const ambientBlur = Math.max(18, Math.round(Math.min(td.w, td.h) * 0.06));
+    const defs =
+      `<filter id="${blurId}" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="${blurStd.toFixed(2)}"/></filter>` +
+      `<filter id="${ambientId}" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="${ambientBlur}" edgeMode="duplicate"/></filter>` +
+      `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="0" y="0" width="${td.w}" height="${td.h}">` +
+      `<rect x="0" y="0" width="${td.w}" height="${td.h}" fill="white"/>` +
+      (tFade > 0
+        ? `<g filter="url(#${blurId})">` +
+          `<ellipse cx="${tm.cx}" cy="${tm.cy}" rx="${tm.rx}" ry="${tm.ry}" fill="black" fill-opacity="${Math.min(1, tFade / 35).toFixed(2)}"/>` +
+          `<ellipse cx="${tm.cx}" cy="${tm.cy}" rx="${coreRx.toFixed(1)}" ry="${coreRy.toFixed(1)}" fill="black"/>` +
+          `</g>`
+        : '') +
+      (strokes.length ? `<g filter="url(#${blurId})">${renderStrokes(strokes, false)}</g>` : '') +
       `</mask>`;
+    return { defs, maskId, ambientId };
   }
-  function targetOriginal(filterId='targetTonePreview', applyMask=true) {
+  function renderTargetLayer(prefix, showUi=false) {
     const t=library[state.target], td=dims(t);
-    const fDef = buildToneFilter(filterId, state.targetTone);
-    const maskId = filterId + 'Mask';
-    const mDef = applyMask ? targetMaskDefs(maskId, td) : '';
-    const defs = (fDef || mDef) ? `<defs>${fDef}${mDef}</defs>` : '';
-    const art = backdrop(t)+flipItem(body(t)+head(t),state.targetMirror,td.w);
-    const maskedArt = mDef ? `<g mask="url(#${maskId})">${art}</g>` : art;
-    return defs + (fDef ? `<g filter="url(#${filterId})">${maskedArt}</g>` : maskedArt);
+    const fDef = buildToneFilter(prefix+'Tone', state.targetTone);
+    const fade = buildTargetFadeDefs(prefix, td);
+    const defs = (fDef || fade.defs) ? `<defs>${fDef}${fade.defs}</defs>` : '';
+    const keepTargetHead = state.swapKind === 'face' || t.isRaster;
+    const baseArt = backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w);
+
+    let composedTarget = baseArt;
+    if(fade.maskId) {
+      // Ambient blurred wall sits underneath so dissolving hair blends into the background color instead of a black hole
+      composedTarget =
+        `<g filter="url(#${fade.ambientId})">${baseArt}</g>` +
+        `<g mask="url(#${fade.maskId})">${baseArt}</g>`;
+    }
+    const graded = fDef ? `<g filter="url(#${prefix}Tone)">${composedTarget}</g>` : composedTarget;
+    const tm = state.targetMask || preset(state.swapKind, td.w, td.h);
+    const overlay = showUi && state.overlay
+      ? renderStrokes(state.targetStrokes, true) + (category !== 'eraser' ? maskOverlayMarkup(tm, td, '#38bdf8', 'target') : '')
+      : '';
+    return defs + graded + overlay;
   }
-  function maskOverlayMarkup(m) {
+  function maskOverlayMarkup(m, d, strokeColor='#6ee7b7', targetTag='source') {
     const pts=[['n',m.cx,m.cy-m.ry],['e',m.cx+m.rx,m.cy],['s',m.cx,m.cy+m.ry],['w',m.cx-m.rx,m.cy]];
-    const r = Math.max(6, Math.round(Math.min(dims(library[state.source]).w, dims(library[state.source]).h) * 0.02));
-    return `<g data-mask-ui="true"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="rgba(110,231,183,.14)" stroke="#6ee7b7" stroke-width="${Math.max(2, r*0.3)}" stroke-dasharray="6 4" data-handle="move" style="cursor:move"/>`+
-      pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="#6ee7b7" stroke="#081018" stroke-width="${Math.max(2, r*0.3)}" data-handle="${h}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
+    const r = Math.max(6, Math.round(Math.min(d.w, d.h) * 0.02));
+    const fill = strokeColor === '#38bdf8' ? 'rgba(56,189,248,.12)' : 'rgba(110,231,183,.14)';
+    return `<g data-mask-ui="${targetTag}"><ellipse cx="${m.cx}" cy="${m.cy}" rx="${m.rx}" ry="${m.ry}" fill="${fill}" stroke="${strokeColor}" stroke-width="${Math.max(2, r*0.3)}" stroke-dasharray="6 4" data-handle="move" data-mask-owner="${targetTag}" style="cursor:move"/>`+
+      pts.map(([h,x,y])=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${strokeColor}" stroke="#081018" stroke-width="${Math.max(2, r*0.3)}" data-handle="${h}" data-mask-owner="${targetTag}" style="cursor:${h==='n'||h==='s'?'ns-resize':'ew-resize'}"/>`).join('')+'</g>';
   }
   function composite() {
     const s=library[state.source],t=library[state.target];
@@ -438,8 +525,6 @@
     const tcx=td.w/2, tcy=td.h*0.4;
     const transform=`translate(${tcx+state.x} ${tcy+state.y}) rotate(${state.rotation}) scale(${state.scale}) translate(${-scx} ${-scy})`;
     const srcFilterDef=buildToneFilter('sourceToneComp', state.sourceTone);
-    const tgtFilterDef=buildToneFilter('targetToneComp', state.targetTone);
-    const tgtMaskDef=targetMaskDefs('targetCompMask', td);
     const sourceLayer='<g'+(srcFilterDef?' filter="url(#sourceToneComp)"':'')+'>'+(state.cleanup?'':backdrop(s))+flipItem(head(s),state.sourceMirror,sd.w)+'</g>';
     const m=state.mask, edge=state.feather;
 
@@ -461,15 +546,12 @@
       : '';
 
     const mw=sd.w*3, mh=sd.h*3;
-    const defs='<defs>'+srcFilterDef+tgtFilterDef+tgtMaskDef+blurFilter+
+    const defs='<defs>'+srcFilterDef+blurFilter+
       `<mask id="cutoutMask" maskUnits="userSpaceOnUse" x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}">`+
       `<rect x="${-sd.w}" y="${-sd.h}" width="${mw}" height="${mh}" fill="black"/>`+
       outerEllipse + coreEllipse + renderStrokes(state.strokes, false)+
       '</mask></defs>';
-    const keepTargetHead = state.swapKind === 'face' || t.isRaster;
-    const targetBase = backdrop(t)+flipItem(body(t)+(keepTargetHead?head(t):''),state.targetMirror,td.w);
-    const targetMasked = tgtMaskDef ? `<g mask="url(#targetCompMask)">${targetBase}</g>` : targetBase;
-    const targetLayer = tgtFilterDef ? `<g filter="url(#targetToneComp)">${targetMasked}</g>` : targetMasked;
+    const targetLayer = renderTargetLayer('compTgt', false);
     return defs+targetLayer+'<g transform="'+
     transform+'" data-placement="true"><g mask="url(#cutoutMask)">'+sourceLayer+
     '</g></g>';
@@ -492,15 +574,15 @@
     $('targetView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     $('resultView').setAttribute('viewBox', `0 0 ${td.w} ${td.h}`);
     const showHandles = state.overlay && category !== 'eraser';
-    const sourceOverlay = state.overlay ? (renderStrokes(state.strokes, true) + (showHandles ? maskOverlayMarkup(state.mask) : '')) : '';
+    const sourceOverlay = state.overlay ? (renderStrokes(state.strokes, true) + (showHandles ? maskOverlayMarkup(state.mask, sd, '#6ee7b7', 'source') : '')) : '';
     const srcFilterDef = buildToneFilter('sourceTonePreview', state.sourceTone);
     const srcDefs = srcFilterDef ? `<defs>${srcFilterDef}</defs>` : '';
     const srcArt = backdrop(s)+flipItem(body(s)+head(s),state.sourceMirror,sd.w);
     $('sourceView').innerHTML = srcDefs + (srcFilterDef ? `<g filter="url(#sourceTonePreview)">${srcArt}</g>` : srcArt) + sourceOverlay;
     $('sourceView').style.cursor=category==='eraser'?'crosshair':'default';
-    $('targetView').innerHTML=targetOriginal('targetTonePreview', true);
+    $('targetView').innerHTML=renderTargetLayer('prevTgt', true);
     $('targetView').style.cursor=category==='eraser'?'crosshair':'default';
-    $('resultView').innerHTML=state.mode==='original'?targetOriginal('targetToneResult', true):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
+    $('resultView').innerHTML=state.mode==='original'?renderTargetLayer('resOrigTgt', false):state.mode==='mask'?`<rect width="${sd.w}" height="${sd.h}" fill="#101010"/><g fill="#fff">`+
     M.ellipse(state.mask)+'</g>'+renderStrokes(state.strokes, false):composite();
     if(state.mode==='mask')$('resultView').setAttribute('viewBox', `0 0 ${sd.w} ${sd.h}`);
     $('resultView').style.cursor=category==='eraser'?'crosshair':'default';
@@ -554,8 +636,9 @@
     const handle=e.target.getAttribute('data-handle');
     if(handle&&e.button===0) {
       beginGesture();
+      state.maskTarget='source';
       const p=svgPoint(sourceView,e);
-      maskDrag={id:e.pointerId,handle,x:p.x,y:p.y,orig:{...state.mask}};
+      maskDrag={id:e.pointerId,owner:'source',svg:sourceView,handle,x:p.x,y:p.y,orig:{...state.mask}};
       sourceView.setPointerCapture(e.pointerId);
       e.preventDefault();
     }
@@ -568,7 +651,7 @@
       render();
       return;
     }
-    if(maskDrag&&maskDrag.id===e.pointerId) {
+    if(maskDrag&&maskDrag.id===e.pointerId&&maskDrag.owner==='source') {
       const p=svgPoint(sourceView,e);
       const dx=p.x-maskDrag.x, dy=p.y-maskDrag.y, o=maskDrag.orig;
       const next={...o};
@@ -577,7 +660,7 @@
       if(maskDrag.handle==='w')next.rx=Math.abs(o.rx-dx);
       if(maskDrag.handle==='s')next.ry=Math.abs(o.ry+dy);
       if(maskDrag.handle==='n')next.ry=Math.abs(o.ry-dy);
-      state.mask=normalizeMask(next);
+      state.mask=normalizeMaskFor(next, library[state.source]);
       render();
     }
   },true);
@@ -585,6 +668,18 @@
   targetView.addEventListener('pointerdown',e=> {
     if(category==='eraser'&&e.button===0) {
       startBrush(targetView, 'targetStrokes', ev=>svgPoint(targetView,ev), 1, e);
+      return;
+    }
+    const handle=e.target.getAttribute('data-handle');
+    if(handle&&e.button===0) {
+      beginGesture();
+      state.maskTarget='target';
+      const td=dims(library[state.target]);
+      const cur=state.targetMask || preset(state.swapKind, td.w, td.h);
+      const p=svgPoint(targetView,e);
+      maskDrag={id:e.pointerId,owner:'target',svg:targetView,handle,x:p.x,y:p.y,orig:{...cur}};
+      targetView.setPointerCapture(e.pointerId);
+      e.preventDefault();
     }
   },true);
   targetView.addEventListener('pointermove',e=> {
@@ -592,6 +687,19 @@
       const p=brushing.pointFn(e);
       brushing.stroke.pts.push([p.x,p.y]);
       e.stopImmediatePropagation();
+      render();
+      return;
+    }
+    if(maskDrag&&maskDrag.id===e.pointerId&&maskDrag.owner==='target') {
+      const p=svgPoint(targetView,e);
+      const dx=p.x-maskDrag.x, dy=p.y-maskDrag.y, o=maskDrag.orig;
+      const next={...o};
+      if(maskDrag.handle==='move'){next.cx=o.cx+dx;next.cy=o.cy+dy;}
+      if(maskDrag.handle==='e')next.rx=Math.abs(o.rx+dx);
+      if(maskDrag.handle==='w')next.rx=Math.abs(o.rx-dx);
+      if(maskDrag.handle==='s')next.ry=Math.abs(o.ry+dy);
+      if(maskDrag.handle==='n')next.ry=Math.abs(o.ry-dy);
+      state.targetMask=normalizeMaskFor(next, library[state.target]);
       render();
     }
   },true);
@@ -638,6 +746,7 @@
     });
     targetView.addEventListener(event,e=> {
       if(brushing&&brushing.id===e.pointerId)brushing=null;
+      if(maskDrag&&maskDrag.id===e.pointerId)maskDrag=null;
       endGesture();
     });
   }
@@ -657,6 +766,7 @@
   $('mirrorTarget').onclick=()=> {
     const td=dims(library[state.target]);
     state.targetMirror=!state.targetMirror;
+    if(state.targetMask)state.targetMask.cx=td.w-state.targetMask.cx;
     if(state.targetStrokes)state.targetStrokes=state.targetStrokes.map(st=>({...st,pts:st.pts.map(([x,y])=>[td.w-x,y])}));
     render();
   };
@@ -673,9 +783,11 @@
     render();
   };
   $('resetMask').onclick=()=> {
-    const sd=dims(library[state.source]);
+    const sd=dims(library[state.source]), td=dims(library[state.target]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
+    state.targetMask=preset(state.swapKind, td.w, td.h);
     state.strokes=[];
+    state.targetStrokes=[];
     render();
   };
   $('reset').onclick=()=> {
@@ -697,6 +809,7 @@
     [state.strokes,state.targetStrokes]=[state.targetStrokes||[],state.strokes||[]];
     const sd=dims(library[state.source]), td=dims(library[state.target]);
     state.mask=preset(state.swapKind, sd.w, sd.h);
+    state.targetMask=preset(state.swapKind, td.w, td.h);
     state.scale = Number(Math.max(0.05, Math.min(3, td.w / sd.w)).toFixed(2));
     state.x = 0;
     state.y = 0;
