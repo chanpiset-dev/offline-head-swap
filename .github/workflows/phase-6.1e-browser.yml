@@ -1,0 +1,96 @@
+name: Phase 6.1E isolated browser verification
+on:
+  push:
+    branches:
+      - qa/phase-6.1e-browser-701a1dd
+    paths:
+      - .github/workflows/phase-6.1e-browser.yml
+permissions:
+  contents: read
+jobs:
+  fictional-artwork-layout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out pinned application
+        uses: actions/checkout@v4
+        with:
+          ref: 701a1dd3f5dc71a74845d23128edbc224aa40c76
+          persist-credentials: false
+      - name: Verify commit and regression suite
+        run: |
+          test "$(git rev-parse HEAD)" = "701a1dd3f5dc71a74845d23128edbc224aa40c76"
+          node --version
+          node --test tests/*.test.cjs
+      - name: Install Chromium browser test dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/headlab" --no-audit --no-fund playwright@1.51.1
+          node "$RUNNER_TEMP/headlab/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Measure fictional artwork panel layout
+        env:
+          NODE_PATH: ${{ runner.temp }}/headlab/node_modules
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/headlab-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node <<'NODE'
+          const {chromium}=require('playwright');
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            const failures=[];
+            console.log('Browser version:',browser.version());
+            try {
+              for(const [width,height] of [[1348,936],[1440,900],[1024,768],[750,900],[500,844],[390,844],[320,685]]) {
+                const page=await browser.newPage({viewport:{width,height}});
+                const errors=[];
+                page.on('pageerror',e=>errors.push(e.message));
+                await page.goto('http://127.0.0.1:8765/',{waitUntil:'load'});
+                await page.locator('#sourcePickBtn').waitFor({state:'visible'});
+                const report=await page.evaluate(()=>{
+                  const bound=el=>{
+                    const r=el.getBoundingClientRect();
+                    return {top:r.top,bottom:r.bottom,width:r.width,height:r.height};
+                  };
+                  return {
+                    viewport:document.documentElement.clientWidth,
+                    documentWidth:document.documentElement.scrollWidth,
+                    panels:['source','target','result'].map(id=>{
+                      const svg=document.getElementById(id+'View');
+                      const panel=svg.parentElement;
+                      const header=panel.querySelector('.panel-top');
+                      const footer=panel.querySelector('.panel-footer');
+                      const picker=document.getElementById(id==='result'?'enterFsBtn':id+'PickBtn');
+                      return {
+                        id,children:panel.children.length,
+                        pickerInHeader:picker.parentElement===header,
+                        picker:bound(picker),preview:bound(svg),footer:bound(footer)
+                      };
+                    })
+                  };
+                });
+                const [s,t,r]=report.panels;
+                const topDiff=width>750?
+                  Math.max(s.preview.top,t.preview.top,r.preview.top)-Math.min(s.preview.top,t.preview.top,r.preview.top):
+                  Math.abs(s.preview.top-t.preview.top);
+                const checks={
+                  structure:report.panels.every(p=>p.children===3&&p.pickerInHeader),
+                  previewVisible:report.panels.every(p=>p.preview.width>0&&p.preview.height>0),
+                  alignment:topDiff<=2,
+                  noOverlap:report.panels.every(p=>p.footer.top>=p.preview.bottom-1),
+                  compactPickers:[s,t].every(p=>p.picker.height<=56),
+                  noHorizontalOverflow:report.documentWidth<=report.viewport+1,
+                  noPageErrors:errors.length===0
+                };
+                const measurement={width,height,topDiff,checks,errors,...report};
+                console.log('LAYOUT '+JSON.stringify(measurement));
+                for(const [name,passed] of Object.entries(checks)) if(!passed) failures.push(width+': '+name);
+                await page.close();
+              }
+            } finally {await browser.close();}
+            if(failures.length) throw new Error(failures.join('; '));
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
