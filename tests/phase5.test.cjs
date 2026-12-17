@@ -3,65 +3,117 @@ const fs=require('node:fs');
 const path=require('node:path');
 const root=path.join(__dirname,'..');
 const read=p=>fs.readFileSync(path.join(root,p),'utf8');
+// DOM double for the built-in fictional artwork workflow only.
+// This is not a browser renderer: generated SVG is retained for string assertions.
 class El {
-  constructor() {
+  constructor(tag='div') {
+    this.tagName=tag;
     this.children=[];
-    this.events= {
-    };
-    this.attrs= {
-    };
-    this.dataset= {
-    };
-    this.style= {
-      setProperty() {
-      }
-    };
+    this.events={};
+    this.attrs={};
+    this.dataset={};
+    this.style={setProperty() {}};
     this.value='';
-    this.innerHTML='';
-  }
-  setAttribute(k,v) {
-    this.attrs[k]=v;
-  }
-  addEventListener(k,f) {
-    (this.events[k]??=[]).push(f);
-  }
-  fire(k,e) {
-    for(const f of this.events[k]||[])f(e);
-  }
-  add(x) {
-    this.children.push(x);
-  }
-  append(...x) {
-    this.children.push(...x);
-  }
-  replaceChildren() {
-    this.children=[];
-  }
-  setPointerCapture() {
-  }
-  createSVGPoint() {
-    return {
-      matrixTransform() {
-        return {
-          x:this.x,y:this.y
-        }
-      }
+    this.id='';
+    this.parentElement=null;
+    this._html='';
+    const classes=new Set();
+    this.classList={
+      toggle(name, force) {
+        const enabled=force===undefined?!classes.has(name):!!force;
+        if(enabled)classes.add(name);else classes.delete(name);
+        return enabled;
+      },
+      contains:name=>classes.has(name)
     };
   }
-  getScreenCTM() {
-    return {
-      inverse() {
-        return {
-        }
-      }
+  set innerHTML(markup) {
+    this._html=markup;
+    this.replaceChildren();
+    // Dynamic UI inserts simple controls using HTML templates.
+    // Do not parse or simulate rendering of SVG artwork.
+    if(this.tagName==='svg')return;
+    for(const m of markup.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bid="([^"]+)"/gi)) {
+      const el=new El(m[1]);
+      el.id=m[2];
+      this.appendChild(el);
     }
   }
+  get innerHTML() {return this._html;}
+  setAttribute(k,v) {this.attrs[k]=String(v);}
+  addEventListener(k,f) {(this.events[k]??=[]).push(f);}
+  fire(k,e) {for(const f of this.events[k]||[])f(e);}
+  add(x) {this.appendChild(x);}
+  append(...nodes) {for(const node of nodes)this.appendChild(node);}
+  appendChild(node) {
+    this.children.push(node);
+    if(node instanceof El)node.parentElement=this;
+    return node;
+  }
+  insertBefore(node,reference) {
+    const i=this.children.indexOf(reference);
+    assert.notEqual(i,-1,'reference must be a child');
+    this.children.splice(i,0,node);
+    node.parentElement=this;
+    return node;
+  }
+  after(node) {
+    const parent=this.parentElement;
+    assert.ok(parent,'element must be attached');
+    const next=parent.children[parent.children.indexOf(this)+1];
+    if(next)parent.insertBefore(node,next);else parent.appendChild(node);
+  }
+  replaceChildren() {
+    for(const node of this.children)if(node instanceof El)node.parentElement=null;
+    this.children=[];
+  }
+  closest(tag) {
+    for(let el=this;el;el=el.parentElement)if(el.tagName===tag)return el;
+    return null;
+  }
+  querySelector(selector) {
+    if(selector==='.panel-top')return find(this,el=>el.className==='panel-top');
+    return null;
+  }
+  setPointerCapture() {}
+  createSVGPoint() {
+    return {matrixTransform(){return {x:this.x,y:this.y};}};
+  }
+  getScreenCTM() {return {inverse(){return {};}};}
+}
+function find(root,predicate) {
+  if(!(root instanceof El))return null;
+  if(predicate(root))return root;
+  for(const child of root.children) {
+    const match=find(child,predicate);
+    if(match)return match;
+  }
+  return null;
 }
 
-// Minimal DOM doubles for interaction tests.
-const els=Object.fromEntries([...read('index.html').matchAll(/id="([^"]+)"/g)].map(m=>[m[1],new El()]));
-const w=new El(), doc= {
-  getElementById:k=>els[k],createElement:()=>new El(),createTextNode:s=>s
+// Static IDs come from the real entry page, while the small parent structure
+// models only the relationships used during initialization.
+const html=read('index.html');
+const els=Object.fromEntries([...html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bid="([^"]+)"/gi)].map(m=>{
+  const el=new El(m[1]);
+  el.id=m[2];
+  return [el.id,el];
+}));
+const headNode=new El('head'), bodyNode=new El('body');
+for(const el of Object.values(els))bodyNode.appendChild(el);
+for(const id of ['sourceView','targetView','resultView']) {
+  const section=new El('section'), top=new El();
+  top.className='panel-top';
+  section.appendChild(top);
+  bodyNode.children.splice(bodyNode.children.indexOf(els[id]),1);
+  section.appendChild(els[id]);
+  bodyNode.appendChild(section);
+}
+const w=new El(), doc={
+  head:headNode,body:bodyNode,
+  getElementById:id=>find(headNode,el=>el.id===id)||find(bodyNode,el=>el.id===id),
+  createElement:tag=>new El(tag),
+  createTextNode:s=>s
 };
 const Option=function(name,value) {
   this.name=name;
@@ -78,6 +130,14 @@ function test(name,fn) {
 }
 const head=A.head(A.characters[1]), body=A.body(A.characters[1]);
 const view=()=>e.resultView.innerHTML;
+test('Dynamic interface initializes with existing controls',()=> {
+  for(const id of ['minimalStudioStyle','sourcePickBtn','targetPickBtn','enterFsBtn',
+    'fsDoneBtn','fsUndoBtn','fsRedoBtn','fsModeBtn','fsSaveBtn','pipSourceView',
+    'eyeAlignCancel','eraserTab','hairTab']) {
+    assert.ok(doc.getElementById(id),id+' should exist after initialization');
+  }
+  assert.ok(view().length>0);
+});
 test('Head mode replaces target head and keeps body',()=> {
   assert.ok(view().includes(body));
   assert.ok(!view().includes(head));
@@ -87,7 +147,7 @@ test('Face mode retains target head beneath source patch',()=> {
   e.faceMode.onclick();
   assert.ok(view().includes(head));
   assert.ok(view().includes(A.head(A.characters[0])));
-  assert.ok(view().includes('rx="59"'));
+  assert.match(view(), /<ellipse[^>]*rx="59(?:\.0)?"/);
 });
 test('Undo and redo compositing mode',()=> {
   e.illUndo.onclick();
@@ -131,8 +191,9 @@ test('Transform ruler changes scale',()=> {
 test('Feather uses alpha mask',()=> {
   e.blendTab.onclick();
   key('PageUp');
-  assert.ok(view().includes('mask="url(#edgeMask)"'));
-  assert.ok(view().includes('offset="90%"'));
+  assert.match(view(), /mask="url\(#cutoutMask\)"/);
+  assert.match(view(), /<feGaussianBlur stdDeviation="[0-9.]+"/);
+  assert.equal(e.ruler.attrs['aria-valuenow'],'10');
 });
 test('Source and target mirror independently',()=> {
   e.mirrorSource.onclick();
@@ -147,7 +208,7 @@ test('Original and mask preview',()=> {
       value:'original'
     }
   });
-  assert.ok(!view().includes('resultClip'));
+  assert.ok(!view().includes('cutoutMask'));
   e.mode.onchange({
     target: {
       value:'mask'
@@ -159,7 +220,7 @@ test('Original and mask preview',()=> {
       value:'composite'
     }
   });
-  assert.ok(view().includes('resultClip'));
+  assert.ok(view().includes('cutoutMask'));
 });
 test('Reverse source and target',()=> {
   e.swap.onclick();
@@ -191,3 +252,4 @@ test('Vector complexity and entity checks retained',()=> {
   assert.ok(s.includes('<!ENTITY'));
 });
 console.log(count+' mock interaction / geometry tests passed');
+
