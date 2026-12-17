@@ -402,7 +402,7 @@
         btn.className = 'min-pick-btn';
         btn.textContent = label;
         btn.onclick = () => $(id+'File').click();
-        svgEl.parentElement.insertBefore(btn, svgEl);
+        svgEl.parentElement.querySelector('.panel-top').appendChild(btn);
       }
     }
 

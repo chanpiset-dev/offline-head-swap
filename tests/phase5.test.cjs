@@ -102,11 +102,13 @@ const els=Object.fromEntries([...html.matchAll(/<([a-z][a-z0-9-]*)\b[^>]*\bid="(
 const headNode=new El('head'), bodyNode=new El('body');
 for(const el of Object.values(els))bodyNode.appendChild(el);
 for(const id of ['sourceView','targetView','resultView']) {
-  const section=new El('section'), top=new El();
+  const section=new El('section'), top=new El(), footer=new El();
   top.className='panel-top';
+  footer.className='panel-footer';
   section.appendChild(top);
   bodyNode.children.splice(bodyNode.children.indexOf(els[id]),1);
   section.appendChild(els[id]);
+  section.appendChild(footer);
   bodyNode.appendChild(section);
 }
 const w=new El(), doc={
@@ -137,6 +139,19 @@ test('Dynamic interface initializes with existing controls',()=> {
     assert.ok(doc.getElementById(id),id+' should exist after initialization');
   }
   assert.ok(view().length>0);
+});
+test('Each panel preserves its three-child grid contract',()=> {
+  for(const id of ['source','target','result']) {
+    const svg=e[id+'View'], section=svg.parentElement;
+    const [header,preview,footer]=section.children;
+    assert.equal(section.children.length,3,id+' panel must have exactly three direct children');
+    assert.equal(header.className,'panel-top');
+    assert.equal(preview,svg);
+    assert.equal(footer.className,'panel-footer');
+    const button=doc.getElementById(id==='result'?'enterFsBtn':id+'PickBtn');
+    assert.equal(button.parentElement,header,id+' control belongs in its panel header');
+    assert.equal(typeof button.onclick,'function',id+' control handler must remain attached');
+  }
 });
 test('Head mode replaces target head and keeps body',()=> {
   assert.ok(view().includes(body));
