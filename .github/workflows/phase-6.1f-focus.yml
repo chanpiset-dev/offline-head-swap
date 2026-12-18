@@ -1,0 +1,81 @@
+name: Phase 6.1F full-screen focus observation
+on:
+  push:
+    branches:
+      - qa/phase-6.1f-focus-83fef28
+    paths:
+      - .github/workflows/phase-6.1f-focus.yml
+permissions:
+  contents: read
+jobs:
+  observe-focus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 83fef284637bf9e05d75c48ee9b13a50a3372456
+          persist-credentials: false
+      - name: Verify pinned commit and regression suite
+        run: |
+          test "$(git rev-parse HEAD)" = "83fef284637bf9e05d75c48ee9b13a50a3372456"
+          node --test tests/*.test.cjs
+      - name: Install isolated browser
+        run: |
+          npm install --prefix "$RUNNER_TEMP/headlab" --no-audit --no-fund playwright@1.51.1
+          node "$RUNNER_TEMP/headlab/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Observe keyboard focus on built-in artwork
+        env:
+          NODE_PATH: ${{ runner.temp }}/headlab/node_modules
+        run: |
+          python3 -m http.server 8765 --bind 127.0.0.1 > "$RUNNER_TEMP/headlab-http.log" 2>&1 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          for i in {1..20}; do
+            if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi
+            sleep 1
+          done
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const {chromium}=require('playwright');
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            console.log('Browser version:',browser.version());
+            try {
+              for(const [width,height] of [[1348,936],[390,844]]) {
+                const page=await browser.newPage({viewport:{width,height}});
+                const errors=[];
+                page.on('pageerror',e=>errors.push(e.message));
+                await page.goto('http://127.0.0.1:8765/',{waitUntil:'load'});
+                const observe=()=>page.evaluate(()=>{
+                  const el=document.activeElement;
+                  const active=el.id||el.getAttribute('aria-label')||el.textContent.trim().slice(0,40)||el.tagName;
+                  const within=Boolean(el.closest('#fsTopBar,.settings,#resultSection,#fsPipBox,#eyeAlignBanner'));
+                  return {active,tag:el.tagName,withinFullscreen:within,fullscreen:document.body.classList.contains('fs-result-mode')};
+                });
+                await page.locator('#enterFsBtn').focus();
+                const before=await observe();
+                await page.keyboard.press('Enter');
+                const entry=await observe();
+                assert.ok(entry.fullscreen,'keyboard entry must open editor');
+                await page.keyboard.press('Tab');
+                const firstTab=await observe();
+                await page.keyboard.press('Shift+Tab');
+                const reverseTab=await observe();
+                const traversal=[];
+                for(let i=0;i<22;i++){
+                  await page.keyboard.press('Tab');
+                  traversal.push(await observe());
+                }
+                const escaped=traversal.filter(x=>x.fullscreen&&!x.withinFullscreen&&x.tag!=='BODY');
+                const exitControl=page.locator('#fsDoneBtn');
+                await exitControl.focus();
+                await page.keyboard.press('Enter');
+                const afterExit=await observe();
+                assert.ok(!afterExit.fullscreen,'Done must close editor');
+                console.log('FOCUS '+JSON.stringify({width,height,before,entry,firstTab,reverseTab,escaped,traversal,afterExit,errors}));
+                await page.close();
+              }
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
