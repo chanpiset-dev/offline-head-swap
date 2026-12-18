@@ -1,0 +1,194 @@
+name: Phase 6.1I production layout and focus verification
+on:
+  push:
+    branches:
+      - qa/phase-6.1i-production-verification
+    paths:
+      - .github/workflows/phase-6.1i-production.yml
+permissions:
+  contents: read
+jobs:
+  fictional-artwork-layout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out pinned application
+        uses: actions/checkout@v4
+        with:
+          ref: 580f7f669698f3f255cbf1384750054b00b487a0
+          persist-credentials: false
+      - name: Verify commit and regression suite
+        run: |
+          test "$(git rev-parse HEAD)" = "580f7f669698f3f255cbf1384750054b00b487a0"
+          node --version
+          node --test tests/*.test.cjs
+      - name: Verify deployed runtime bytes with bounded propagation wait
+        run: |
+          expected=$(sha256sum src/main-v530.js | cut -d' ' -f1)
+          for attempt in $(seq 1 15); do
+            if curl -fsSL --max-time 10 -H 'Cache-Control: no-cache' "https://chanpiset-dev.github.io/offline-head-swap/src/main-v530.js?release=580f7f6&attempt=$attempt" -o "$RUNNER_TEMP/pages-runtime.js"; then
+              actual=$(sha256sum "$RUNNER_TEMP/pages-runtime.js" | cut -d' ' -f1)
+              echo "Attempt $attempt: expected=$expected actual=$actual"
+              if [ "$expected" = "$actual" ]; then exit 0; fi
+            fi
+            sleep 10
+          done
+          echo "Published runtime did not match pinned release within observation window"
+          exit 1
+      - name: Install Chromium browser test dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/headlab" --no-audit --no-fund playwright@1.51.1
+          node "$RUNNER_TEMP/headlab/node_modules/playwright/cli.js" install --with-deps chromium
+      - name: Measure fictional artwork panel layout
+        env:
+          NODE_PATH: ${{ runner.temp }}/headlab/node_modules
+        run: |
+          node <<'NODE'
+          const {chromium}=require('playwright');
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            const failures=[];
+            console.log('Browser version:',browser.version());
+            try {
+              for(const [width,height] of [[1348,936],[1440,900],[1024,768],[750,900],[500,844],[390,844],[320,685]]) {
+                const page=await browser.newPage({viewport:{width,height}});
+                const errors=[];
+                page.on('pageerror',e=>errors.push(e.message));
+                await page.goto('https://chanpiset-dev.github.io/offline-head-swap/',{waitUntil:'load'});
+                await page.locator('#sourcePickBtn').waitFor({state:'visible'});
+                const report=await page.evaluate(()=>{
+                  const bound=el=>{
+                    const r=el.getBoundingClientRect();
+                    return {top:r.top,bottom:r.bottom,width:r.width,height:r.height};
+                  };
+                  return {
+                    viewport:document.documentElement.clientWidth,
+                    documentWidth:document.documentElement.scrollWidth,
+                    panels:['source','target','result'].map(id=>{
+                      const svg=document.getElementById(id+'View');
+                      const panel=svg.parentElement;
+                      const header=panel.querySelector('.panel-top');
+                      const footer=panel.querySelector('.panel-footer');
+                      const picker=document.getElementById(id==='result'?'enterFsBtn':id+'PickBtn');
+                      return {
+                        id,children:panel.children.length,
+                        pickerInHeader:picker.parentElement===header,
+                        picker:bound(picker),preview:bound(svg),footer:bound(footer)
+                      };
+                    })
+                  };
+                });
+                const [s,t,r]=report.panels;
+                const topDiff=width>750?
+                  Math.max(s.preview.top,t.preview.top,r.preview.top)-Math.min(s.preview.top,t.preview.top,r.preview.top):
+                  Math.abs(s.preview.top-t.preview.top);
+                const checks={
+                  structure:report.panels.every(p=>p.children===3&&p.pickerInHeader),
+                  previewVisible:report.panels.every(p=>p.preview.width>0&&p.preview.height>0),
+                  alignment:topDiff<=2,
+                  noOverlap:report.panels.every(p=>p.footer.top>=p.preview.bottom-1),
+                  compactPickers:[s,t].every(p=>p.picker.height<=56),
+                  noHorizontalOverflow:report.documentWidth<=report.viewport+1,
+                  noPageErrors:errors.length===0
+                };
+                const measurement={width,height,topDiff,checks,errors,...report};
+                console.log('LAYOUT '+JSON.stringify(measurement));
+                for(const [name,passed] of Object.entries(checks)) if(!passed) failures.push(width+': '+name);
+                await page.close();
+              }
+            } finally {await browser.close();}
+            if(failures.length) throw new Error(failures.join('; '));
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
+      - name: Verify full-screen focus correction
+        env:
+          NODE_PATH: ${{ runner.temp }}/headlab/node_modules
+        run: |
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const {chromium}=require('playwright');
+          (async()=>{
+            const browser=await chromium.launch({headless:true});
+            console.log('Focus browser version:',browser.version());
+            try {
+              for(const [width,height] of [[1348,936],[390,844],[320,685]]) {
+                const page=await browser.newPage({viewport:{width,height}});
+                const errors=[];
+                page.on('pageerror',e=>errors.push(e.message));
+                await page.goto('https://chanpiset-dev.github.io/offline-head-swap/',{waitUntil:'load'});
+                const checks=[];
+                const check=(name,value)=>{checks.push({name,passed:Boolean(value)});assert.ok(value,name+' at '+width);};
+                const active=()=>page.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
+                const inside=()=>page.evaluate(()=>{
+                  const el=document.activeElement;
+                  return Boolean(el.closest('#fsTopBar,.settings,#resultSection,#fsPipBox,#eyeAlignBanner')) &&
+                    el.tabIndex>=0 && !el.matches(':disabled') && !el.closest('[inert]') && el.getClientRects().length>0
+                    && getComputedStyle(el).visibility==='visible';
+                });
+                const fullscreen=()=>page.evaluate(()=>document.body.classList.contains('fs-result-mode'));
+                const inertState=()=>page.evaluate(()=>[
+                  document.querySelector('main > header'),
+                  document.querySelector('#illustrationsWorkspace > .illustration-heading'),
+                  document.querySelector('#illustrationsWorkspace > .mode-intro'),
+                  document.querySelector('#sourceView').closest('section'),
+                  document.querySelector('#targetView').closest('section')
+                ].map(el=>el.inert));
+                // Pre-existing inert state must not be erased by the lifecycle.
+                await page.evaluate(()=>{document.querySelector('main > header').inert=true;});
+                const prior=await inertState();
+                await page.locator('#enterFsBtn').focus();
+                await page.keyboard.press('Enter');
+                check('keyboard entry',await fullscreen());
+                check('initial focus Done',(await active())==='fsDoneBtn');
+                check('background inert',(await inertState()).every(Boolean));
+                await page.evaluate(()=>document.querySelector('#mirrorTarget').focus());
+                check('background programmatic focus blocked',(await active())==='fsDoneBtn');
+                await page.keyboard.press('Shift+Tab');
+                const wrappedBackward=await active();
+                check('reverse wrap to ruler',wrappedBackward==='ruler');
+                await page.keyboard.press('Tab');
+                check('forward wrap to Done',(await active())==='fsDoneBtn');
+                for(const key of ['Tab','Shift+Tab']){
+                  let count=0;
+                  for(let i=0;i<24;i++){await page.keyboard.press(key);if(await inside())count++;}
+                  check(key+' traversal 24/24 within visible enabled controls',count===24);
+                }
+                await page.locator('#ruler').focus();
+                await page.keyboard.press('ArrowRight');
+                check('existing ruler keyboard adjustment',(await page.locator('#ruler').getAttribute('aria-valuenow'))==='161');
+                check('history control enabled',await page.locator('#fsUndoBtn').isEnabled());
+                await page.locator('#fsUndoBtn').focus();
+                await page.keyboard.press('Enter');
+                check('existing undo behavior',(await page.locator('#ruler').getAttribute('aria-valuenow'))==='160');
+                await page.keyboard.press('Tab');
+                check('focus recovers after history state change',await inside());
+                await page.locator('#fsRedoBtn').focus();
+                await page.keyboard.press('Enter');
+                check('existing redo behavior',(await page.locator('#ruler').getAttribute('aria-valuenow'))==='161');
+                await page.locator('#placementTab').focus();
+                await page.keyboard.press('Enter');
+                check('category switch retained',(await page.locator('#placementTab').getAttribute('aria-pressed'))==='true');
+                await page.keyboard.press('Tab');
+                check('recomputed focus list after category rebuild',await inside());
+                await page.locator('#fsDoneBtn').focus();
+                await page.keyboard.press('Escape');
+                check('Escape remains unchanged',await fullscreen());
+                await page.keyboard.press('Enter');
+                check('Done closes',!(await fullscreen()));
+                check('opener focus restored',(await active())==='enterFsBtn');
+                check('prior inert state restored',JSON.stringify(await inertState())===JSON.stringify(prior));
+                await page.locator('#sourcePickBtn').focus();
+                check('normal workspace focus restored',(await active())==='sourcePickBtn');
+                await page.locator('#enterFsBtn').focus();
+                await page.keyboard.press('Enter');
+                check('repeat entry focus',(await active())==='fsDoneBtn');
+                await page.keyboard.press('Enter');
+                check('repeat exit focus',(await active())==='enterFsBtn');
+                check('repeat exit restores inert state',JSON.stringify(await inertState())===JSON.stringify(prior));
+                check('no application page errors',errors.length===0);
+                console.log('FOCUS_CHECK '+JSON.stringify({width,height,checks,prior,inertAfter:await inertState(),errors}));
+                await page.close();
+              }
+            } finally {await browser.close();}
+          })().catch(e=>{console.error(e);process.exitCode=1;});
+          NODE
