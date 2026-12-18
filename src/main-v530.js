@@ -480,7 +480,61 @@
     document.body.classList.toggle('fs-show-pip', isFullscreen && (category === 'mask' || eyeAlignStep === 1 || eyeAlignStep === 2));
   }
 
+  // Full-screen keyboard lifecycle. Keep the existing distributed layout intact.
+  let fullscreenReturnFocus=null, fullscreenBackground=[];
+  function fullscreenFocusRoots() {
+    return [$('fsTopBar'),$('eyeAlignBanner'),document.querySelector('.settings'),
+      $('resultSection'),$('fsPipBox')].filter(Boolean);
+  }
+  function fullscreenTabStops() {
+    const selector='button, a[href], input, select, textarea, [tabindex], [contenteditable="true"]';
+    return fullscreenFocusRoots().flatMap(root=>Array.from(root.querySelectorAll(selector)))
+      .filter(el=>el.tabIndex>=0&&!el.matches(':disabled')&&!el.closest('[inert], [aria-hidden="true"]')
+        &&el.getClientRects().length>0&&getComputedStyle(el).visibility==='visible');
+  }
+  function keepFullscreenTab(e) {
+    if(!isFullscreen || e.key!=='Tab' || e.ctrlKey || e.altKey || e.metaKey || e.defaultPrevented)return;
+    const stops=fullscreenTabStops();
+    if(!stops.length)return;
+    const current=stops.indexOf(document.activeElement);
+    const next=current<0?(e.shiftKey?stops.length-1:0):
+      (current+(e.shiftKey?-1:1)+stops.length)%stops.length;
+    e.preventDefault();
+    stops[next].focus();
+  }
+  function keepFullscreenFocus(e) {
+    if(isFullscreen&&!fullscreenFocusRoots().some(root=>root.contains(e.target))) {
+      fullscreenTabStops()[0]?.focus();
+    }
+  }
+  function enterFullscreenFocus() {
+    fullscreenReturnFocus=$('enterFsBtn') || document.activeElement;
+    const regions=[
+      document.querySelector('main > header'),
+      document.querySelector('#illustrationsWorkspace > .illustration-heading'),
+      document.querySelector('#illustrationsWorkspace > .mode-intro'),
+      $('sourceView')?.closest('section'),$('targetView')?.closest('section')
+    ].filter(Boolean);
+    // Do not inert the shared main/grid/workspace or the active settings/result.
+    fullscreenBackground=regions.map(el=>({el,inert:el.inert}));
+    for(const {el} of fullscreenBackground)el.inert=true;
+    document.addEventListener('keydown',keepFullscreenTab,true);
+    document.addEventListener('focusin',keepFullscreenFocus,true);
+    $('fsDoneBtn')?.focus();
+  }
+  function exitFullscreenFocus() {
+    document.removeEventListener('keydown',keepFullscreenTab,true);
+    document.removeEventListener('focusin',keepFullscreenFocus,true);
+    for(const {el,inert} of fullscreenBackground)el.inert=inert;
+    fullscreenBackground=[];
+    const opener=fullscreenReturnFocus;
+    fullscreenReturnFocus=null;
+    const destination=opener?.isConnected?opener:($('enterFsBtn') || $('maskTab'));
+    destination?.focus();
+  }
+
   function toggleFullscreen(force) {
+    const wasFullscreen=isFullscreen;
     isFullscreen = typeof force === 'boolean' ? force : !isFullscreen;
     document.body.classList.toggle('fs-result-mode', isFullscreen);
     if(isFullscreen && state.mode !== 'composite') {
@@ -488,6 +542,8 @@
     }
     syncFullscreenButtons();
     render();
+    if(isFullscreen&&!wasFullscreen)enterFullscreenFocus();
+    else if(!isFullscreen&&wasFullscreen)exitFullscreenFocus();
   }
 
   // --- IMAGE SAMPLING & AUTO SKIN / HAIR SHADE PICKER ---
